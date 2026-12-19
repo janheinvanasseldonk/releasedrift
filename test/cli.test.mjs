@@ -1,17 +1,18 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
+
+const mock = new URL('./fixtures/mock-fetch.mjs', import.meta.url).href;
 
 test('CLI snapshots and detects a later digest change without network', async () => {
   const home = await mkdtemp(join(tmpdir(), 'releasedrift-cli-'));
   const map = join(home, 'map.yml');
   await writeFile(map, 'tool: acme/tool@v1.2.3\n');
   const cli = resolve('dist/cli.js');
-  const mock = resolve('test/fixtures/mock-fetch.mjs');
-  const env = { ...process.env, RELEASEDRIFT_HOME: join(home, '.releasedrift'), CARGO_HOME: join(home, 'cargo'), GOBIN: join(home, 'go', 'bin'), PATH: join(home, 'empty'), GITHUB_TOKEN: '' };
+  const env = { ...process.env, RELEASEDRIFT_HOME: join(home, '.releasedrift'), CARGO_HOME: join(home, 'cargo'), GOBIN: join(home, 'go', 'bin'), SCOOP: join(home, 'scoop'), PATH: join(home, 'empty'), GITHUB_TOKEN: '' };
   const run = (command, digest) => spawnSync(process.execPath, ['--import', mock, cli, command, '--map', map, '--json'], { env: { ...env, MOCK_DIGEST: digest }, encoding: 'utf8' });
   const snapshot = run('snapshot', 'a'.repeat(64));
   assert.equal(snapshot.status, 0, snapshot.stderr);
@@ -50,14 +51,20 @@ test('CI style: --map-only with a committed ledger file', async () => {
   const ledger = join(home, 'repo', 'releasedrift.ledger.json');
   await writeFile(map, 'tool: acme/tool@v1.2.3\n');
   const cli = resolve('dist/cli.js');
-  const mock = resolve('test/fixtures/mock-fetch.mjs');
-  // brew is on PATH here on purpose: --map-only must not call it.
-  const env = { ...process.env, RELEASEDRIFT_HOME: join(home, 'state'), GITHUB_TOKEN: '', CI: 'true' };
+  const scoop = join(home, 'scoop');
+  const current = join(scoop, 'apps', 'scoop-tool', 'current');
+  await mkdir(current, { recursive: true });
+  await writeFile(join(current, 'manifest.json'), JSON.stringify({
+    version: '1.2.3', url: 'https://github.com/acme/tool/releases/download/v1.2.3/tool.tar.gz', hash: 'b'.repeat(64)
+  }));
+  // --map-only must ignore Scoop even when the installed pin differs.
+  const env = { ...process.env, RELEASEDRIFT_HOME: join(home, 'state'), SCOOP: scoop, GITHUB_TOKEN: 'fixture', CI: 'true' };
   const run = (args, digest) => spawnSync(process.execPath, ['--import', mock, cli, ...args, '--map-only', '--map', map, '--ledger', ledger], { env: { ...env, MOCK_DIGEST: digest }, encoding: 'utf8' });
   const first = run(['check'], 'a'.repeat(64));
   assert.equal(first.status, 0, first.stderr);
   assert.match(first.stderr, /No snapshot yet\. Run "releasedrift snapshot"/);
   assert.doesNotMatch(first.stdout, /homebrew/i);
+  assert.doesNotMatch(first.stdout, /scoop-tool/);
   assert.equal(run(['snapshot'], 'a'.repeat(64)).status, 0);
   assert.ok(JSON.parse(await readFile(ledger, 'utf8')).releases['acme/tool@v1.2.3']);
   const same = run(['check'], 'a'.repeat(64));
@@ -69,4 +76,13 @@ test('CI style: --map-only with a committed ledger file', async () => {
   const missing = spawnSync(process.execPath, [cli, 'check', '--map-only'], { cwd: home, env, encoding: 'utf8' });
   assert.equal(missing.status, 2);
   assert.match(missing.stderr, /--map-only needs a map/);
+
+  const local = spawnSync(process.execPath, ['--import', mock, cli, 'check', '--json'], {
+    cwd: home, encoding: 'utf8',
+    env: { ...env, CARGO_HOME: join(home, 'cargo'), GOBIN: join(home, 'go', 'bin'), PATH: join(home, 'empty') }
+  });
+  assert.equal(local.status, 1, local.stderr);
+  const [result] = JSON.parse(local.stdout);
+  assert.equal(result.tool.name, 'scoop-tool');
+  assert.equal(result.verdict, 'MISMATCH');
 });

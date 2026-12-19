@@ -5,6 +5,7 @@ import { isAbsolute, relative, resolve } from 'node:path';
 import { homebrew } from './discoverers/homebrew.js';
 import { goBinaries } from './discoverers/go.js';
 import { cargo } from './discoverers/cargo.js';
+import { scoop } from './discoverers/scoop.js';
 import { manualMap } from './discoverers/manual.js';
 import { authToken, defaultCachePath, GitHubClient } from './github.js';
 import { audit, DEFAULT_RECENT_MS } from './audit.js';
@@ -21,7 +22,7 @@ schedule. Check exits 1 when a release asset changed since the snapshot.
 
 Options:
   --map FILE         Manual mappings (default: ./releasedrift.yml if present)
-  --map-only         Check only the manual map; skip Homebrew, Go and Cargo
+  --map-only         Check only the manual map; skip Homebrew, Go, Cargo and Scoop
   --ledger FILE      Snapshot file (default: ~/.releasedrift/ledger.json)
   --explain TOOL     Show evidence and limits for one installed tool
   --grace DURATION   Late upload window (default: 10m)
@@ -97,7 +98,7 @@ function parseArgs(args: string[]): Options | 'version' | undefined {
 async function discover(map?: string, mapOnly = false): Promise<InstalledTool[]> {
   const output: InstalledTool[] = [];
   const errors: string[] = [];
-  for (const finder of mapOnly ? [] : [homebrew, goBinaries, cargo]) {
+  for (const finder of mapOnly ? [] : [homebrew, goBinaries, cargo, scoop]) {
     try { output.push(...await finder.discover()); }
     catch (error: any) {
       errors.push(error.message);

@@ -48,8 +48,9 @@ export function detail(result: Result): string {
   const suffix = old ? ` · ${plural(old, 'old late upload')}` : '';
   const byKind = (kind: Signal['kind']) => counted.filter(signal => signal.kind === kind);
   if (result.verdict === 'MISMATCH') {
-    const assets = byKind('homebrew-mismatch').map(signal => signal.asset).filter(Boolean);
-    return `Homebrew pin differs from GitHub digest for ${assets.join(', ') || 'an asset'}`;
+    const scoop = result.tool.evidence.discoverer === 'scoop';
+    const assets = byKind(scoop ? 'scoop-mismatch' : 'homebrew-mismatch').map(signal => signal.asset).filter(Boolean);
+    return `${scoop ? 'Scoop' : 'Homebrew'} pin differs from GitHub digest for ${assets.join(', ') || 'an asset'}`;
   }
   if (result.verdict === 'DRIFTED') {
     const parts: string[] = [];

@@ -87,24 +87,26 @@ export function assess(tool: InstalledTool, release: Release, graceMinutes = 10,
   }
   const pinned = tool.evidence.sha256?.toLowerCase();
   const assetUrl = tool.evidence.assetUrl;
+  const scoop = tool.evidence.discoverer === 'scoop';
+  const manager = scoop ? 'Scoop' : 'Homebrew';
   if (pinned && assetUrl && releaseAssetUrl(assetUrl)) {
     const asset = matchingAsset(assets, assetUrl);
-    if (!asset) unchecked.push('Homebrew URL has no matching release asset');
+    if (!asset) unchecked.push(`${manager} URL has no matching release asset`);
     else {
       const live = normalizedDigest(asset.digest);
-      if (!live) unchecked.push('Homebrew comparison: current digest unavailable');
+      if (!live) unchecked.push(`${manager} comparison: current digest unavailable`);
       else {
-        checked.push('Homebrew pinned SHA-256 against current release asset digest');
+        checked.push(`${manager} pinned SHA-256 against current release asset digest`);
         if (`sha256:${pinned}` !== live) {
           mismatch = true;
-          const detail = `${asset.name}: Homebrew pinned SHA-256 differs from current GitHub digest`;
+          const detail = `${asset.name}: ${manager} pinned SHA-256 differs from current GitHub digest`;
           reasons.push(detail);
-          signals.push({ kind: 'homebrew-mismatch', asset: asset.name, detail, confidence: 'high' });
+          signals.push({ kind: scoop ? 'scoop-mismatch' : 'homebrew-mismatch', asset: asset.name, detail, confidence: 'high' });
         }
       }
     }
-  } else if (tool.evidence.discoverer === 'homebrew') {
-    unchecked.push('Homebrew comparison: no pinned SHA-256 for a matching release asset URL');
+  } else if (scoop || tool.evidence.discoverer === 'homebrew') {
+    unchecked.push(`${manager} comparison: no pinned SHA-256 for a matching release asset URL`);
   }
   if (release.immutable === true) checked.push('release immutable flag');
   else if (release.immutable === false) checked.push('release immutable flag is false');
@@ -155,6 +157,8 @@ const MAX_TAG_LOOKUPS = 4;
  */
 export function tagCandidates(tool: InstalledTool): string[] {
   if (tool.evidence.discoverer === 'manual') return [tool.version];
+  // Scoop's installed manifest identifies the exact tag, even when its version differs.
+  if (tool.evidence.discoverer === 'scoop' && tool.evidence.releaseTag) return [tool.evidence.releaseTag];
   const version = tool.evidence.discoverer === 'homebrew' ? tool.version.replace(/_\d+$/, '') : tool.version;
   const bare = /^v\d/.test(version) ? version.slice(1) : version;
   const candidates = [

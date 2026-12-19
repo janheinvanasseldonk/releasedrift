@@ -37,7 +37,7 @@ export interface Release {
 export type Verdict = 'DRIFTED' | 'MISMATCH' | 'UNPROTECTED' | 'OK' | 'UNKNOWN';
 export type Confidence = 'high' | 'medium' | 'low';
 export interface Signal {
-  kind: 'late-update' | 'different-uploader' | 'homebrew-mismatch' | 'snapshot-change';
+  kind: 'late-update' | 'different-uploader' | 'homebrew-mismatch' | 'scoop-mismatch' | 'snapshot-change';
   asset?: string;
   detail: string;
   confidence: Confidence;
