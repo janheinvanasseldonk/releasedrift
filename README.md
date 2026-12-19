@@ -1,6 +1,6 @@
 # releasedrift
 
-Audit installed tools against their GitHub release assets. `releasedrift` discovers Homebrew, Go, and Cargo installs, checks the corresponding releases, and reports signs of asset replacement. A local snapshot lets you detect changes after your first scan.
+Audit installed tools against their GitHub release assets. `releasedrift` discovers Homebrew, Go, Cargo, and pipx installs, checks the corresponding releases, and reports signs of asset replacement. A local snapshot lets you detect changes after your first scan.
 
 ![releasedrift explaining the result for one manually mapped release](https://raw.githubusercontent.com/janheinvanasseldonk/releasedrift/main/demo.gif)
 
@@ -47,6 +47,7 @@ Release metadata is a signal, not a complete history. A replaced asset can retai
 - Homebrew formulae and casks from `brew info --json=v2 --installed`. Only GitHub release or archive URLs map automatically. A pinned Homebrew SHA-256 is compared only when the installed version matches the current formula or cask definition and the URL exactly matches a release asset.
 - Go binaries in `$GOBIN`, or `~/go/bin` (respecting `$GOPATH`). `go version -m` reads build metadata without executing the target binary. The Go command must be installed for this discoverer.
 - Cargo installs in `~/.cargo/.crates2.json` (or `$CARGO_HOME`). Git installs may identify the repository directly. Registry installs use locally cached `Cargo.toml` repository metadata when available.
+- pipx main packages from `pipx list --json`. A GitHub Git URL, release download, or tag archive must specify the installed version with or without a leading `v`. PyPI package names alone remain `UNKNOWN`.
 - Manual entries from `./releasedrift.yml` or `--map FILE`. Entries override discovered tools with the same name.
 
 ```yaml
@@ -54,7 +55,7 @@ ovhcloud-cli: ovh/ovhcloud-cli@v0.15.0
 mytool: owner/repo@1.2.3
 ```
 
-The map uses the simple `name: owner/repo@version` format shown above. The version in a manual map is the exact GitHub tag. For automatically discovered tools, `releasedrift` uses a tag found in a Homebrew release or archive URL when the installed version matches the current definition. Otherwise it prepends `v` to an unprefixed version. Each mapped tool makes one `GET /repos/{owner}/{repo}/releases/tags/{tag}` request. If the project uses another tag convention, set the exact tag in the manual map. Full YAML features are not supported.
+The map uses the simple `name: owner/repo@version` format shown above. The version in a manual map is the exact GitHub tag. For automatically discovered tools, `releasedrift` uses the matching tag from a pipx install URL or a Homebrew release or archive URL when the installed version matches the current definition. Otherwise it prepends `v` to an unprefixed version. Each mapped tool makes one `GET /repos/{owner}/{repo}/releases/tags/{tag}` request. If the project uses another tag convention, set the exact tag in the manual map. Full YAML features are not supported.
 
 ## Snapshots
 

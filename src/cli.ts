@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { homebrew } from './discoverers/homebrew.js';
 import { goBinaries } from './discoverers/go.js';
 import { cargo } from './discoverers/cargo.js';
+import { pipx } from './discoverers/pipx.js';
 import { manualMap } from './discoverers/manual.js';
 import { authToken, defaultCachePath, GitHubClient } from './github.js';
 import { audit } from './audit.js';
@@ -77,7 +78,7 @@ function parseArgs(args: string[]): Options | 'version' | undefined {
 async function discover(map?: string): Promise<InstalledTool[]> {
   const output: InstalledTool[] = [];
   const errors: string[] = [];
-  for (const finder of [homebrew, goBinaries, cargo]) {
+  for (const finder of [homebrew, goBinaries, cargo, pipx]) {
     try { output.push(...await finder.discover()); }
     catch (error: any) {
       errors.push(error.message);
