@@ -1,6 +1,6 @@
 # releasedrift
 
-Audit installed tools against their GitHub release assets. `releasedrift` discovers Homebrew, Go, Cargo, and pipx installs, checks the corresponding releases, and reports signs of asset replacement. A local snapshot lets you detect changes after your first scan.
+Audit installed tools against their GitHub release assets. `releasedrift` discovers Homebrew, Go, and Cargo installs, checks the corresponding releases, and reports signs of asset replacement. A local snapshot lets you detect changes after your first scan.
 
 ![releasedrift explaining the result for one manually mapped release](https://raw.githubusercontent.com/janheinvanasseldonk/releasedrift/main/demo.gif)
 
@@ -55,7 +55,7 @@ ovhcloud-cli: ovh/ovhcloud-cli@v0.15.0
 mytool: owner/repo@1.2.3
 ```
 
-The map uses the simple `name: owner/repo@version` format shown above. The version in a manual map is the exact GitHub tag. For automatically discovered tools, `releasedrift` uses the matching tag from a pipx install URL or a Homebrew release or archive URL when the installed version matches the current definition. Otherwise it prepends `v` to an unprefixed version. Each mapped tool makes one `GET /repos/{owner}/{repo}/releases/tags/{tag}` request. If the project uses another tag convention, set the exact tag in the manual map. Full YAML features are not supported.
+The map uses the simple `name: owner/repo@version` format shown above. The version in a manual map is the exact GitHub tag. For automatically discovered tools, `releasedrift` uses a tag found in a Homebrew release or archive URL when the installed version matches the current definition. Otherwise it prepends `v` to an unprefixed version. Each mapped tool makes one `GET /repos/{owner}/{repo}/releases/tags/{tag}` request. If the project uses another tag convention, set the exact tag in the manual map. Full YAML features are not supported.
 
 ## Snapshots
 
