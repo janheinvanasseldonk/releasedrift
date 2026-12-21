@@ -8,7 +8,7 @@ A GitHub release asset can be replaced after it is published, with the same tag 
 npx releasedrift@0.1.6
 ```
 
-The first run finds tools installed with Homebrew, Go and Cargo, checks their GitHub releases, and offers to save the result as a snapshot. After that, `releasedrift check` exits 1 when an asset has changed since the snapshot. Run it on a schedule: from cron or launchd on a machine, or [in CI](#use-in-ci).
+The first run finds tools installed with Homebrew, Go, Cargo and Scoop, checks their GitHub releases, and offers to save the result as a snapshot. After that, `releasedrift check` exits 1 when an asset has changed since the snapshot. Run it on a schedule: from cron or launchd on a machine, or [in CI](#use-in-ci).
 
 ## Verdicts
 
@@ -72,7 +72,7 @@ jobs:
           --ledger .github/releasedrift/ledger.json
 ```
 
-This repository runs the same check in its own [workflow](.github/workflows/drift.yml) against its [map](.github/releasedrift/map.yml); it runs from a temporary directory only because npx would otherwise pick up the local package of the same name. `--map-only` skips Homebrew, Go and Cargo, so the result does not depend on what the runner has installed. When you bump a version in the map on purpose, run `snapshot` again and commit the new ledger.
+This repository runs the same check in its own [workflow](.github/workflows/drift.yml) against its [map](.github/releasedrift/map.yml); it runs from a temporary directory only because npx would otherwise pick up the local package of the same name. `--map-only` skips Homebrew, Go, Cargo and Scoop, so the result does not depend on what the runner has installed. When you bump a version in the map on purpose, run `snapshot` again and commit the new ledger.
 
 ## Trusting releasedrift itself
 
@@ -114,6 +114,7 @@ The default output starts with a header (version, tools, releases checked and sn
 - Homebrew formulae and casks from `brew info --json=v2 --installed`. Only GitHub release or archive URLs map automatically. A pinned Homebrew SHA-256 is compared only when the installed version matches the current formula or cask definition and the URL exactly matches a release asset.
 - Go binaries in `$GOBIN`, or `~/go/bin` (respecting `$GOPATH`). `go version -m` reads build metadata without executing the target binary. The Go command must be installed for this discoverer.
 - Cargo installs in `~/.cargo/.crates2.json` (or `$CARGO_HOME`). Git installs may identify the repository directly. Registry installs use locally cached `Cargo.toml` repository metadata when available.
+- Scoop apps from `~/scoop/apps/<app>/current/manifest.json` (or `$SCOOP/apps`). For architecture-specific downloads, `install.json` identifies which entry to use.
 - Manual entries from `./releasedrift.yml` or `--map FILE`. Entries override discovered tools with the same name.
 
 ```yaml

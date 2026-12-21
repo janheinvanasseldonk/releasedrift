@@ -34,6 +34,7 @@ test('all clear and empty states', () => {
   assert.match(clear, /✔ All clear\. No release assets changed since your snapshot\./);
   const empty = table([], { color: false, unicode: true }, false, { version: '1.0.0', snapshot: null });
   assert.match(empty, /No tools found to check\./);
+  assert.match(empty, /Homebrew, Go, Cargo and Scoop installs/);
   assert.match(empty, /mytool: owner\/repo@v1\.2\.3/);
   assert.doesNotMatch(empty, /snapshot/);
 });
