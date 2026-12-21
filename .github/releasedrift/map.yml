@@ -1,0 +1,6 @@
+# Release binaries this project's own drift check watches, as an example of
+# what a build machine might download. Format: name: owner/repo@exact-tag
+gh: cli/cli@v2.108.0
+ripgrep: BurntSushi/ripgrep@15.1.0
+fd: sharkdp/fd@v10.3.0
+age: FiloSottile/age@v1.3.2

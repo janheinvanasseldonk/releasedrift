@@ -1,0 +1,28 @@
+name: Release drift
+# Checks the releases in .github/releasedrift/map.yml against the committed
+# snapshot and fails if any asset changed. Copy this file and the two files in
+# .github/releasedrift/ to use the same check in another repository.
+on:
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      - name: Check releases against the snapshot
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        # Run outside the checkout: inside this repository npx would pick up the
+        # local package, which is also named releasedrift.
+        working-directory: ${{ runner.temp }}
+        run: >
+          npx --yes releasedrift@0.1.6 check
+          --map-only --map "$GITHUB_WORKSPACE/.github/releasedrift/map.yml"
+          --ledger "$GITHUB_WORKSPACE/.github/releasedrift/ledger.json"

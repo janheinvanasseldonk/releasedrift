@@ -24,7 +24,20 @@ function isBotUploader(signal: Signal): boolean {
   return /uploaded by [^,]+\[bot\],/.test(signal.detail);
 }
 
-export function assess(tool: InstalledTool, release: Release, graceMinutes = 10): Result {
+export interface Policy {
+  /** Treat every late upload as drift, as in 0.1.1 and earlier. */
+  strict?: boolean;
+  /** Late uploads newer than this count as drift; older ones are notes. */
+  recentMs?: number;
+  now?: number;
+}
+
+export const DEFAULT_RECENT_MS = 30 * 24 * 60 * 60_000;
+
+export function assess(tool: InstalledTool, release: Release, graceMinutes = 10, policy: Policy = {}): Result {
+  const now = policy.now ?? Date.now();
+  const recentMs = policy.recentMs ?? DEFAULT_RECENT_MS;
+  const notes: string[] = [];
   const reasons: string[] = [];
   const checked: string[] = [];
   const unchecked: string[] = [];
@@ -45,22 +58,29 @@ export function assess(tool: InstalledTool, release: Release, graceMinutes = 10)
   for (const asset of assets) {
     const updated = time(asset.updated_at);
     if (published !== undefined && updated !== undefined && updated - published > graceMinutes * 60_000) {
-      drifted = true;
       const created = time(asset.created_at);
       // GitHub cannot tell an asset added after publication from one deleted and re-uploaded.
       const uploadedLate = created !== undefined && updated - created < 60_000;
       const detail = uploadedLate
         ? `${asset.name}: uploaded ${asset.updated_at}, more than ${graceMinutes}m after publication (added late or replaced)`
         : `${asset.name}: updated ${asset.updated_at}, more than ${graceMinutes}m after publication`;
-      reasons.push(detail);
-      signals.push({ kind: 'late-update', asset: asset.name, detail, confidence: updated - published > 24 * 60 * 60_000 ? 'high' : 'medium' });
+      // Late uploads long ago are common and usually benign (a build added
+      // later, a slow CI job), so they are notes unless recent or --strict.
+      if (policy.strict || now - updated <= recentMs) {
+        drifted = true;
+        reasons.push(detail);
+        signals.push({ kind: 'late-update', asset: asset.name, detail, confidence: updated - published > 24 * 60 * 60_000 ? 'high' : 'medium' });
+      } else {
+        notes.push(`${detail}; historical, not counted as drift`);
+        signals.push({ kind: 'late-update', asset: asset.name, detail, confidence: 'low', informational: true });
+      }
     }
     if (published !== undefined && updated === undefined) unchecked.push(`${asset.name}: updated_at missing`);
     const uploader = asset.uploader?.login;
     if (author && uploader && author.toLowerCase() !== uploader.toLowerCase()) {
       const detail = `${asset.name}: uploaded by ${uploader}, release authored by ${author}`;
       uploaderNotes.push(detail);
-      signals.push({ kind: 'different-uploader', asset: asset.name, detail, confidence: 'low' });
+      signals.push({ kind: 'different-uploader', asset: asset.name, detail, confidence: 'low', informational: true });
     }
     if (author && !uploader) unchecked.push(`${asset.name}: uploader missing`);
     if (!normalizedDigest(asset.digest)) unchecked.push(`${asset.name}: SHA-256 digest unavailable`);
@@ -90,7 +110,7 @@ export function assess(tool: InstalledTool, release: Release, graceMinutes = 10)
   else if (release.immutable === false) checked.push('release immutable flag is false');
   else unchecked.push('release immutable flag missing');
   unchecked.push('cryptographic release attestation not verified', 'installed binary bytes not hashed');
-  reasons.push(...uploaderNotes);
+  reasons.push(...notes, ...uploaderNotes);
   let verdict: Result['verdict'];
   if (mismatch) verdict = 'MISMATCH';
   else if (drifted) verdict = 'DRIFTED';
@@ -99,37 +119,65 @@ export function assess(tool: InstalledTool, release: Release, graceMinutes = 10)
     reasons.unshift('Release is mutable; no verified release attestation was checked');
   } else if (release.immutable === true && published !== undefined && author && assets.every(a => time(a.updated_at) !== undefined && a.uploader?.login)) {
     verdict = 'OK';
-    reasons.unshift('Release reports immutable; no late asset updates found');
+    reasons.unshift('Release reports immutable; no recent late asset updates found');
   } else {
     verdict = 'UNKNOWN';
     reasons.unshift('Metadata needed for a complete check is missing');
   }
+  const counted = signals.filter(signal => !signal.informational);
   const confidence: Confidence | undefined = verdict === 'DRIFTED'
-    ? signals.some(signal => signal.confidence === 'high') || (signals.some(signal => signal.kind === 'late-update') && signals.some(signal => signal.kind === 'different-uploader' && !isBotUploader(signal))) ? 'high'
-      : signals.some(signal => signal.confidence === 'medium') ? 'medium' : 'low'
+    ? counted.some(signal => signal.confidence === 'high') || (counted.some(signal => signal.kind === 'late-update') && signals.some(signal => signal.kind === 'different-uploader' && !isBotUploader(signal))) ? 'high'
+      : counted.some(signal => signal.confidence === 'medium') ? 'medium' : 'low'
     : verdict === 'MISMATCH' ? 'high' : undefined;
   return { tool, tag: release.tag_name, verdict, reasons, checked, unchecked, confidence, signals, release };
 }
 
-export async function audit(tools: InstalledTool[], client: GitHubClient, graceMinutes = 10): Promise<Result[]> {
+export async function audit(tools: InstalledTool[], client: GitHubClient, graceMinutes = 10, policy: Policy = {}, onProgress?: (mappedDone: number) => void): Promise<Result[]> {
   const results: Result[] = new Array(tools.length);
   let next = 0;
+  let mappedDone = 0;
   await Promise.all(Array.from({ length: Math.min(4, tools.length) }, async () => {
     while (next < tools.length) {
       const index = next++;
-      results[index] = await auditOne(tools[index], client, graceMinutes);
+      results[index] = await auditOne(tools[index], client, graceMinutes, policy);
+      if (tools[index].source) onProgress?.(++mappedDone);
     }
   }));
   return results;
 }
 
-async function auditOne(tool: InstalledTool, client: GitHubClient, graceMinutes: number): Promise<Result> {
+const MAX_TAG_LOOKUPS = 4;
+
+/**
+ * Release tags to try, most specific first. Manual maps name the exact tag.
+ * Otherwise try a tag from the package manager's URL, then the version with
+ * and without a v prefix. Homebrew revision suffixes such as _1 are dropped.
+ */
+export function tagCandidates(tool: InstalledTool): string[] {
+  if (tool.evidence.discoverer === 'manual') return [tool.version];
+  const version = tool.evidence.discoverer === 'homebrew' ? tool.version.replace(/_\d+$/, '') : tool.version;
+  const bare = /^v\d/.test(version) ? version.slice(1) : version;
+  const candidates = [
+    tool.evidence.releaseTag,
+    tool.evidence.tagTemplate?.replace('{version}', bare),
+    `v${bare}`,
+    bare
+  ];
+  return [...new Set(candidates.filter((tag): tag is string => !!tag))].slice(0, MAX_TAG_LOOKUPS);
+}
+
+async function auditOne(tool: InstalledTool, client: GitHubClient, graceMinutes: number, policy: Policy): Promise<Result> {
     if (!tool.source) return { tool, verdict: 'UNKNOWN', reasons: [tool.evidence.detail.startsWith('Discovery failed:') ? tool.evidence.detail : 'GitHub repository could not be determined locally'], checked: [], unchecked: ['release metadata'], signals: [], error: tool.evidence.detail.startsWith('Discovery failed:') };
     try {
-      const tag = tool.evidence.releaseTag ?? (tool.evidence.discoverer === 'manual' || tool.version.startsWith('v') ? tool.version : `v${tool.version}`);
-      const release = await client.release(tool.source, tag);
-      if (!release) return { tool, tag, verdict: 'UNKNOWN', reasons: [`No GitHub release found for tag ${tag}`], checked: [], unchecked: ['release metadata'], signals: [] };
-      return assess(tool, release, graceMinutes);
+      const candidates = tagCandidates(tool);
+      for (const [index, tag] of candidates.entries()) {
+        const release = await client.release(tool.source, tag);
+        if (!release) continue;
+        const result = assess(tool, release, graceMinutes, policy);
+        if (index > 0) result.checked.push(`release tag ${tag} found after trying ${candidates.slice(0, index).join(', ')}`);
+        return result;
+      }
+      return { tool, tag: candidates[0], verdict: 'UNKNOWN', reasons: [`No GitHub release found for tag ${candidates.join(', ')}`], checked: [], unchecked: ['release metadata'], signals: [] };
     } catch (error: any) {
       return { tool, verdict: 'UNKNOWN', reasons: [error.message ?? String(error)], checked: [], unchecked: ['release metadata'], signals: [], error: true };
     }

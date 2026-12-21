@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { Discoverer, InstalledTool } from '../types.js';
-import { githubDownloadSource, releaseAssetUrl, releaseTagFromUrl } from './shared.js';
+import { githubDownloadSource, releaseAssetUrl, releaseTagFromUrl, tagTemplate } from './shared.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -17,6 +17,7 @@ export function parseHomebrew(input: unknown): InstalledTool[] {
         discoverer: 'homebrew', detail: current ? 'formula stable source URL' : 'formula current source URL; installed version differs',
         assetUrl: current && typeof url === 'string' && releaseAssetUrl(url) ? url : undefined,
         releaseTag: current && typeof url === 'string' ? releaseTagFromUrl(url) : undefined,
+        tagTemplate: !current && typeof url === 'string' ? tagTemplate(url, String(formula.versions?.stable ?? '')) : undefined,
         sha256: current && typeof formula.urls?.stable?.checksum === 'string' ? formula.urls.stable.checksum : undefined
       } });
     }
@@ -31,6 +32,7 @@ export function parseHomebrew(input: unknown): InstalledTool[] {
         discoverer: 'homebrew', detail: current ? 'cask download URL' : 'cask current download URL; installed version differs',
         assetUrl: current && typeof url === 'string' && releaseAssetUrl(url) ? url : undefined,
         releaseTag: current && typeof url === 'string' ? releaseTagFromUrl(url) : undefined,
+        tagTemplate: !current && typeof url === 'string' ? tagTemplate(url, String(cask.version ?? '').split(',')[0]) : undefined,
         sha256: current && typeof cask.sha256 === 'string' && /^[a-f\d]{64}$/i.test(cask.sha256) ? cask.sha256 : undefined
       } });
     }

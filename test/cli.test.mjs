@@ -26,8 +26,9 @@ test('CLI snapshots and detects a later digest change without network', async ()
   assert.equal(result[0].signals[0].confidence, 'high');
   const explained = spawnSync(process.execPath, ['--import', mock, cli, '--explain', 'tool', '--map', map], { env: { ...env, MOCK_DIGEST: 'b'.repeat(64) }, encoding: 'utf8' });
   assert.equal(explained.status, 1, explained.stderr);
-  assert.match(explained.stdout, /confidence: high/);
-  assert.match(explained.stdout, /Signal \[high\]/);
+  assert.match(explained.stdout, /DRIFTED {2}high confidence/);
+  assert.match(explained.stdout, /^Signals$/m);
+  assert.match(explained.stdout, /\[high\]$/m);
   assert.equal(run('check', 'a'.repeat(64)).status, 0);
   const rate = spawnSync(process.execPath, ['--import', mock, cli, 'check', '--map', map, '--json'], { env: { ...env, MOCK_RATE_LIMIT: '1' }, encoding: 'utf8' });
   assert.equal(rate.status, 2, rate.stderr);
@@ -42,4 +43,31 @@ test('CLI prints its package version', async () => {
   const result = spawnSync(process.execPath, [resolve('dist/cli.js'), '--version'], { encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout.trim(), pkg.version);
+});
+
+test('CI style: --map-only with a committed ledger file', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'releasedrift-ci-'));
+  const map = join(home, 'map.yml');
+  const ledger = join(home, 'repo', 'releasedrift.ledger.json');
+  await writeFile(map, 'tool: acme/tool@v1.2.3\n');
+  const cli = resolve('dist/cli.js');
+  const mock = resolve('test/fixtures/mock-fetch.mjs');
+  // brew is on PATH here on purpose: --map-only must not call it.
+  const env = { ...process.env, RELEASEDRIFT_HOME: join(home, 'state'), GITHUB_TOKEN: '', CI: 'true' };
+  const run = (args, digest) => spawnSync(process.execPath, ['--import', mock, cli, ...args, '--map-only', '--map', map, '--ledger', ledger], { env: { ...env, MOCK_DIGEST: digest }, encoding: 'utf8' });
+  const first = run(['check'], 'a'.repeat(64));
+  assert.equal(first.status, 0, first.stderr);
+  assert.match(first.stderr, /No snapshot yet\. Save one with releasedrift snapshot/);
+  assert.doesNotMatch(first.stdout, /homebrew/i);
+  assert.equal(run(['snapshot'], 'a'.repeat(64)).status, 0);
+  assert.ok(JSON.parse(await readFile(ledger, 'utf8')).releases['acme/tool@v1.2.3']);
+  const same = run(['check'], 'a'.repeat(64));
+  assert.equal(same.status, 0, same.stderr);
+  assert.doesNotMatch(same.stderr, /No snapshot yet/);
+  const changed = run(['check', '--json'], 'b'.repeat(64));
+  assert.equal(changed.status, 1);
+  assert.equal(JSON.parse(changed.stdout)[0].verdict, 'DRIFTED');
+  const missing = spawnSync(process.execPath, [cli, 'check', '--map-only'], { cwd: home, env, encoding: 'utf8' });
+  assert.equal(missing.status, 2);
+  assert.match(missing.stderr, /--map-only needs a map/);
 });

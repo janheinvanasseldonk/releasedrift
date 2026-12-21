@@ -36,3 +36,12 @@ export function releaseTagFromUrl(value: string): string | undefined {
     return archive ? decodeURIComponent(archive[1]) : undefined;
   } catch { return undefined; }
 }
+
+/** Turn the current URL's tag into a pattern, e.g. openssl-3.6.2 with version 3.6.2 becomes openssl-{version}. */
+export function tagTemplate(url: string, currentVersion: string): string | undefined {
+  const tag = releaseTagFromUrl(url);
+  if (!tag || !currentVersion) return undefined;
+  const index = tag.lastIndexOf(currentVersion);
+  if (index < 0) return undefined;
+  return tag.slice(0, index) + '{version}' + tag.slice(index + currentVersion.length);
+}

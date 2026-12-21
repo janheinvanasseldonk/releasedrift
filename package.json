@@ -1,6 +1,6 @@
 {
   "name": "releasedrift",
-  "version": "0.1.1",
+  "version": "0.1.6",
   "description": "Audit installed tools for changes to GitHub release assets",
   "keywords": [
     "supply-chain",
@@ -23,7 +23,7 @@
     "node": ">=20"
   },
   "bin": {
-    "releasedrift": "./dist/cli.js"
+    "releasedrift": "dist/cli.js"
   },
   "files": [
     "dist",

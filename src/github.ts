@@ -7,7 +7,10 @@ import type { Release, Source } from './types.js';
 
 export type Fetch = typeof fetch;
 interface CacheEntry { etag: string; release: Release }
-interface CacheFile { version: 1; entries: Record<string, CacheEntry> }
+interface CacheFile { version: 1; entries: Record<string, CacheEntry>; misses?: Record<string, string> }
+// Tags that returned 404 are remembered for a while, so repeat scans do not
+// spend rate limit on fallback tags that do not exist.
+export const MISS_TTL_MS = 6 * 60 * 60 * 1000;
 const execFileAsync = promisify(execFile);
 
 export const defaultCachePath = () => join(process.env.RELEASEDRIFT_HOME || join(homedir(), '.releasedrift'), 'cache.json');
@@ -46,8 +49,10 @@ export class GitHubClient {
 
   private async get(path: string): Promise<Release | undefined> {
     const cache = await this.loadCache();
+    const missedAt = Date.parse(cache.misses?.[path] ?? '');
+    if (Number.isFinite(missedAt) && Date.now() - missedAt < MISS_TTL_MS) return undefined;
     const prior = cache.entries[path];
-    const response = await this.request(`https://api.github.com${path}`, {
+    const attempt = () => this.request(`https://api.github.com${path}`, {
       headers: {
         Accept: 'application/vnd.github+json',
         'X-GitHub-Api-Version': '2026-03-10',
@@ -58,11 +63,20 @@ export class GitHubClient {
       redirect: 'error',
       signal: AbortSignal.timeout(8000)
     });
+    // One retry for a dropped connection or a timeout.
+    const response = await attempt().catch(() => attempt()).catch((error: any) => {
+      const reason = error?.name === 'TimeoutError' ? 'timed out after 8 s' : error?.cause?.code ?? error?.message ?? String(error);
+      throw new GitHubError(`Network error reaching api.github.com: ${reason}`, 0);
+    });
     if (response.status === 304) {
       if (!prior) throw new GitHubError('GitHub returned 304 without a cached release', 304);
       return prior.release;
     }
-    if (response.status === 404) return undefined;
+    if (response.status === 404) {
+      cache.misses = { ...cache.misses, [path]: new Date().toISOString() };
+      this.dirty = true;
+      return undefined;
+    }
     if (!response.ok) {
       const remaining = response.headers.get('x-ratelimit-remaining');
       const retry = response.headers.get('retry-after');
@@ -77,13 +91,16 @@ export class GitHubClient {
       }
       throw new GitHubError(`GitHub API returned ${response.status} for ${path}`, response.status);
     }
-    const release = await response.json() as Release;
+    const release = await response.json().catch((error: any) => {
+      throw new GitHubError(`Network error reaching api.github.com: ${error?.name === 'TimeoutError' ? 'timed out after 8 s' : error?.message ?? String(error)}`, 0);
+    }) as Release;
     if (!release || typeof release.tag_name !== 'string') throw new GitHubError(`Unexpected GitHub release response for ${path}`, 200);
     const etag = response.headers.get('etag');
     if (etag) {
       cache.entries[path] = { etag, release };
       this.dirty = true;
     }
+    if (cache.misses?.[path]) { delete cache.misses[path]; this.dirty = true; }
     return release;
   }
 

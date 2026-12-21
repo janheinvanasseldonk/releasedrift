@@ -5,6 +5,8 @@ export interface Evidence {
   assetUrl?: string;
   sha256?: string;
   releaseTag?: string;
+  /** Tag pattern from the package manager's current URL, with {version} in place of the version. */
+  tagTemplate?: string;
 }
 export interface InstalledTool {
   name: string;
@@ -39,6 +41,8 @@ export interface Signal {
   asset?: string;
   detail: string;
   confidence: Confidence;
+  /** Shown in --explain and --json but never sets DRIFTED by itself. */
+  informational?: boolean;
 }
 export interface Result {
   tool: InstalledTool;

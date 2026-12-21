@@ -4,10 +4,11 @@ import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { assess, audit } from '../dist/audit.js';
+import { assess, audit, tagCandidates } from '../dist/audit.js';
 import { GitHubClient } from '../dist/github.js';
 import { compareLedger, readLedger, writeSnapshot } from '../dist/ledger.js';
 import { parseHomebrew } from '../dist/discoverers/homebrew.js';
+import { tagTemplate } from '../dist/discoverers/shared.js';
 import { parseGoBuildInfo } from '../dist/discoverers/go.js';
 import { parseCargo } from '../dist/discoverers/cargo.js';
 import { parseMap } from '../dist/discoverers/manual.js';
@@ -15,6 +16,8 @@ import { parseMap } from '../dist/discoverers/manual.js';
 const release = JSON.parse(await readFile(new URL('./fixtures/release.json', import.meta.url), 'utf8'));
 const ovhStyle = JSON.parse(await readFile(new URL('./fixtures/ovh-style-release.json', import.meta.url), 'utf8'));
 const goreleaserGrace = JSON.parse(await readFile(new URL('./fixtures/goreleaser-grace-release.json', import.meta.url), 'utf8'));
+// A clock a few days after the fixtures' dates, so their late uploads count as recent.
+const soon = { now: Date.parse('2026-10-25T00:00:00Z') };
 const tool = { name: 'tool', version: '1.2.3', source: { owner: 'acme', repo: 'tool' }, evidence: { discoverer: 'manual', detail: 'test' } };
 const copy = () => structuredClone(release);
 
@@ -31,9 +34,9 @@ test('reports mutable releases and missing metadata honestly', () => {
 test('detects late updates and a different uploader', () => {
   const late = copy();
   late.assets[0].updated_at = '2026-10-19T10:11:01Z';
-  assert.equal(assess(tool, late).verdict, 'DRIFTED');
-  assert.equal(assess(tool, late).confidence, 'medium');
-  assert.equal(assess(tool, late, 12).verdict, 'UNPROTECTED');
+  assert.equal(assess(tool, late, 10, soon).verdict, 'DRIFTED');
+  assert.equal(assess(tool, late, 10, soon).confidence, 'medium');
+  assert.equal(assess(tool, late, 12, soon).verdict, 'UNPROTECTED');
   const uploader = copy();
   uploader.assets[0].uploader.login = 'stranger';
   const uploaderOnly = assess(tool, uploader);
@@ -44,16 +47,16 @@ test('detects late updates and a different uploader', () => {
   const lateBot = copy();
   lateBot.assets[0].updated_at = '2026-10-19T10:11:01Z';
   lateBot.assets[0].uploader.login = 'github-actions[bot]';
-  assert.equal(assess(tool, lateBot).verdict, 'DRIFTED');
-  assert.equal(assess(tool, lateBot).confidence, 'medium');
+  assert.equal(assess(tool, lateBot, 10, soon).verdict, 'DRIFTED');
+  assert.equal(assess(tool, lateBot, 10, soon).confidence, 'medium');
   const lateHuman = copy();
   lateHuman.assets[0].updated_at = '2026-10-19T10:11:01Z';
   lateHuman.assets[0].uploader.login = 'stranger';
-  assert.equal(assess(tool, lateHuman).confidence, 'high');
+  assert.equal(assess(tool, lateHuman, 10, soon).confidence, 'high');
 });
 
 test('OVH-style replacement weeks after publish is high confidence DRIFTED', () => {
-  const result = assess({ ...tool, version: 'v0.15.0' }, ovhStyle);
+  const result = assess({ ...tool, version: 'v0.15.0' }, ovhStyle, 10, soon);
   assert.equal(result.verdict, 'DRIFTED');
   assert.equal(result.confidence, 'high');
   assert.deepEqual(result.signals.map(signal => signal.kind), ['late-update', 'different-uploader']);
@@ -176,4 +179,77 @@ test('discoverers parse local metadata without network', async () => {
   const cargo = await parseCargo({ installs: { 'tool 1.2.3 (git+https://github.com/acme/tool#abc)': {} } }, tmpdir());
   assert.equal(cargo[0].source.owner, 'acme');
   assert.equal(parseMap('tool: acme/tool@v1.2.3\n', 'map.yml')[0].version, 'v1.2.3');
+});
+
+test('tag candidates cover prefix forms, Homebrew revisions and URL patterns', () => {
+  const brew = (version, extra = {}) => ({ name: 'x', version, source: { owner: 'o', repo: 'r' }, evidence: { discoverer: 'homebrew', detail: 'test', ...extra } });
+  assert.deepEqual(tagCandidates(tool), ['1.2.3']);
+  assert.deepEqual(tagCandidates(brew('1.5.7_1')), ['v1.5.7', '1.5.7']);
+  assert.deepEqual(tagCandidates(brew('v2.0.0')), ['v2.0.0', '2.0.0']);
+  assert.deepEqual(tagCandidates(brew('3.6.1', { tagTemplate: 'openssl-{version}' })), ['openssl-3.6.1', 'v3.6.1', '3.6.1']);
+  assert.deepEqual(tagCandidates(brew('1.17.0', { releaseTag: 'v1.17.0' })), ['v1.17.0', '1.17.0']);
+  assert.equal(tagTemplate('https://github.com/openssl/openssl/releases/download/openssl-3.6.2/openssl-3.6.2.tar.gz', '3.6.2'), 'openssl-{version}');
+  assert.equal(tagTemplate('https://github.com/libevent/libevent/archive/refs/tags/release-2.1.12-stable.tar.gz', '2.1.12'), 'release-{version}-stable');
+  assert.equal(tagTemplate('https://example.com/x.tar.gz', '1.0'), undefined);
+});
+
+test('audit falls back to the other tag form and caches the miss', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'releasedrift-fallback-'));
+  const path = join(dir, 'cache.json');
+  const urls = [];
+  const request = async url => {
+    urls.push(String(url));
+    return String(url).endsWith('/tags/1.2.3')
+      ? new Response(JSON.stringify({ ...release, tag_name: '1.2.3' }), { status: 200, headers: { etag: '"x"' } })
+      : new Response(null, { status: 404 });
+  };
+  const brewTool = { ...tool, evidence: { discoverer: 'homebrew', detail: 'test' } };
+  const client = new GitHubClient(request, 'token', path);
+  const result = (await audit([brewTool], client))[0];
+  await client.saveCache();
+  assert.equal(result.tag, '1.2.3');
+  assert.notEqual(result.verdict, 'UNKNOWN');
+  assert.match(result.checked.join(' '), /found after trying v1\.2\.3/);
+  const cache = JSON.parse(await readFile(path, 'utf8'));
+  assert.ok(cache.misses['/repos/acme/tool/releases/tags/v1.2.3']);
+  urls.length = 0;
+  await audit([brewTool], new GitHubClient(request, 'token', path));
+  assert.deepEqual(urls.map(url => url.split('/tags/')[1]), ['1.2.3']);
+});
+
+test('audit reports every tag it tried when none exists', async () => {
+  const request = async () => new Response(null, { status: 404 });
+  const result = (await audit([{ ...tool, evidence: { discoverer: 'homebrew', detail: 'test' } }], new GitHubClient(request, '')))[0];
+  assert.equal(result.verdict, 'UNKNOWN');
+  assert.match(result.reasons[0], /v1\.2\.3, 1\.2\.3/);
+  assert.equal(result.error, undefined);
+});
+
+test('old late uploads are notes unless strict', () => {
+  const later = { now: Date.parse('2026-12-19T00:00:00Z') };
+  const result = assess({ ...tool, version: 'v0.15.0' }, ovhStyle, 10, later);
+  assert.equal(result.verdict, 'UNPROTECTED');
+  assert.equal(result.confidence, undefined);
+  assert.equal(result.signals[0].kind, 'late-update');
+  assert.equal(result.signals[0].informational, true);
+  assert.match(result.reasons.join(' '), /historical, not counted as drift/);
+  const strict = assess({ ...tool, version: 'v0.15.0' }, ovhStyle, 10, { ...later, strict: true });
+  assert.equal(strict.verdict, 'DRIFTED');
+  assert.equal(strict.confidence, 'high');
+  const wide = assess({ ...tool, version: 'v0.15.0' }, ovhStyle, 10, { ...later, recentMs: 90 * 24 * 60 * 60_000 });
+  assert.equal(wide.verdict, 'DRIFTED');
+});
+
+test('a dropped connection is retried once', async () => {
+  let calls = 0;
+  const request = async () => {
+    calls++;
+    if (calls === 1) throw new TypeError('fetch failed');
+    return new Response(JSON.stringify(release), { status: 200 });
+  };
+  assert.equal((await new GitHubClient(request, 'token').release(tool.source, 'v1.2.3')).tag_name, 'v1.2.3');
+  assert.equal(calls, 2);
+  const failing = async () => { throw new TypeError('fetch failed'); };
+  const result = (await audit([tool], new GitHubClient(failing, 'token')))[0];
+  assert.match(result.reasons[0], /Network error reaching api\.github\.com/);
 });
