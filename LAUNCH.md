@@ -10,7 +10,7 @@ Everything below comes from a real run. Review it again before using it in a lau
 
 ## Pitch
 
-A tripwire for CI runners and build machines that install GitHub release binaries: snapshot once, check on a schedule, and it stays quiet until an asset changes, a pinned hash disagrees with GitHub, or something was uploaded late in the last 30 days. Strengths worth quoting: it never runs the tools it checks, it only calls api.github.com, it does not flag CI bots uploading for a human author, and it says plainly that OK does not mean safe. For CI, commit a map and a snapshot and run `check --map-only` on a schedule; this repository does that in `.github/workflows/drift.yml`. Point people at a pinned version (`npx releasedrift@0.1.5`); releases are immutable and the npm package carries provenance.
+A tripwire for CI runners and build machines that install GitHub release binaries: snapshot once, check on a schedule, and it stays quiet until an asset changes, a pinned hash disagrees with GitHub, or something was uploaded late in the last 30 days. Strengths worth quoting: it never runs the tools it checks, it only calls api.github.com, it does not flag CI bots uploading for a human author, and it says plainly that OK does not mean safe. For CI, commit a map and a snapshot and run `check --map-only` on a schedule; this repository does that in `.github/workflows/drift.yml`. Point people at a pinned version (`npx releasedrift@0.1.6`); releases are immutable and the npm package carries provenance.
 
 ## Local results (version 0.1.2)
 

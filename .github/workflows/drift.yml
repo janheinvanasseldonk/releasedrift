@@ -23,6 +23,6 @@ jobs:
         # local package, which is also named releasedrift.
         working-directory: ${{ runner.temp }}
         run: >
-          npx --yes releasedrift@0.1.5 check
+          npx --yes releasedrift@0.1.6 check
           --map-only --map "$GITHUB_WORKSPACE/.github/releasedrift/map.yml"
           --ledger "$GITHUB_WORKSPACE/.github/releasedrift/ledger.json"

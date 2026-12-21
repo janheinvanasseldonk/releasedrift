@@ -11,7 +11,7 @@ import { authToken, defaultCachePath, GitHubClient } from './github.js';
 import { audit, DEFAULT_RECENT_MS } from './audit.js';
 import { compareLedger, defaultLedgerPath, readLedger, writeSnapshot } from './ledger.js';
 import type { InstalledTool, Result } from './types.js';
-import { detectStyle, progress, table } from './render.js';
+import { type Style, detectStyle, explainView, progress, table } from './render.js';
 
 const help = `releasedrift [check|snapshot|watch] [options]
 
@@ -114,23 +114,7 @@ async function discover(map?: string, mapOnly = false): Promise<InstalledTool[]>
   return tools.sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version));
 }
 
-function explain(results: Result[]): string {
-  return results.map(result => [
-    `${result.tool.name} ${result.tool.version}: ${result.verdict}${result.confidence ? ` (confidence: ${result.confidence})` : ''}`,
-    `Source: ${result.tool.source ? `${result.tool.source.owner}/${result.tool.source.repo}` : 'unmapped'}`,
-    `Release tag: ${result.tag ?? 'unknown'}`,
-    `Discovery: ${result.tool.evidence.discoverer}, ${result.tool.evidence.detail}`,
-    ...(result.tool.evidence.assetUrl ? [`Download URL: ${result.tool.evidence.assetUrl}`] : []),
-    ...(result.tool.evidence.sha256 ? [`Pinned SHA-256: ${result.tool.evidence.sha256}`] : []),
-    ...result.signals.filter(signal => !signal.informational).map(signal => `Signal [${signal.confidence}]: ${signal.detail}`),
-    ...result.signals.filter(signal => signal.informational).map(signal => `Note: ${signal.detail}`),
-    ...result.reasons.filter(reason => !result.signals.some(signal => reason.startsWith(signal.detail))).map(reason => `Reason: ${reason}`),
-    `Checked: ${result.checked.length ? result.checked.join('; ') : 'none'}`,
-    `Not checked: ${result.unchecked.length ? result.unchecked.join('; ') : 'none'}`
-  ].join('\n')).join('\n\n') + '\n';
-}
-
-interface Run { results: Result[]; live: Result[]; baseline: boolean }
+interface Run { results: Result[]; live: Result[]; baseline: boolean; snapshot?: string | null; saved?: number }
 
 async function runOnce(options: Options): Promise<Run> {
   const status = progress(process.stderr, detectStyle(process.stderr));
@@ -149,36 +133,50 @@ async function runOnce(options: Options): Promise<Run> {
   const ledgerPath = options.ledger ?? defaultLedgerPath();
   if (options.command === 'snapshot') {
     const count = await writeSnapshot(live, ledgerPath);
-    if (!options.json) process.stdout.write(`Saved ${count} release snapshot${count === 1 ? '' : 's'} to ${shown(ledgerPath)}\n`);
-    return { results: live, live, baseline: true };
+    return { results: live, live, baseline: true, saved: count };
   }
   const ledger = await readLedger(ledgerPath);
-  return { results: compareLedger(live, ledger), live, baseline: !!ledger };
+  const taken = ledger ? Object.values(ledger.releases).map(release => release.captured_at).sort().pop() ?? null : null;
+  return { results: compareLedger(live, ledger), live, baseline: !!ledger, snapshot: taken };
 }
 
 const shown = (path: string) => { const rel = relative(process.cwd(), path); return rel && !rel.startsWith('..') && !isAbsolute(rel) ? rel : path; };
 
 const interactive = () => !!process.stdin.isTTY && !!process.stdout.isTTY && !process.env.CI;
 
+const ansi = (style: Style, open: number, close: number) => (text: string) => style.color ? `\u001b[${open}m${text}\u001b[${close}m` : text;
+
+function saved(count: number, path: string, style: Style): string {
+  const tick = ansi(style, 32, 39)(style.unicode ? '✔' : '+');
+  return `${tick} Saved ${count} release snapshot${count === 1 ? '' : 's'} to ${shown(path)}\n`;
+}
+
+const schedule = (style: Style) => {
+  const dim = ansi(style, 2, 22);
+  const cyan = ansi(style, 36, 39);
+  return `${dim('Next')}  ${cyan('releasedrift check')}${dim(' on a schedule (cron, launchd or CI).')}\n      ${dim('It exits 1 when a release asset changes.')}\n`;
+};
+
 /** After a first check with no snapshot, offer to save one, or explain the next step. */
 async function firstRun(options: Options, live: Result[]): Promise<void> {
   const ledgerPath = options.ledger ?? defaultLedgerPath();
   const releases = live.filter(result => result.release && result.tag).length;
-  const style = detectStyle(process.stdout);
-  const dim = (text: string) => style.color ? `\u001b[2m${text}\u001b[22m` : text;
-  const next = 'Then run "releasedrift check" on a schedule (cron, launchd or CI); it exits 1 when an asset changes.';
   if (!releases) return;
   if (!interactive()) {
-    process.stderr.write(`No snapshot yet. Run "releasedrift snapshot" to save a baseline of ${releases} releases. ${next}\n`);
+    const style = detectStyle(process.stderr);
+    const dim = ansi(style, 2, 22);
+    process.stderr.write(`\n${dim('No snapshot yet. Save one with')} ${ansi(style, 36, 39)('releasedrift snapshot')}${dim(', then run')}\n${dim('releasedrift check on a schedule; it exits 1 when a release asset changes.')}\n`);
     return;
   }
+  const style = detectStyle(process.stdout);
   const prompt = createInterface({ input: process.stdin, output: process.stdout });
   try {
-    const answer = await prompt.question(`\nNo snapshot yet. Save these ${releases} releases as your baseline? [y/N] `);
+    const ask = `\n${ansi(style, 36, 39)('?')} ${ansi(style, 1, 22)(`Save these ${releases} releases as your baseline?`)} ${ansi(style, 2, 22)('(y/N)')} `;
+    const answer = await prompt.question(ask);
     if (/^y(es)?$/i.test(answer.trim())) {
       const count = await writeSnapshot(live, ledgerPath);
-      process.stdout.write(`Saved ${count} release snapshot${count === 1 ? '' : 's'} to ${shown(ledgerPath)}\n${dim(next)}\n`);
-    } else process.stdout.write(dim(`Skipped. Save one later with "releasedrift snapshot". ${next}`) + '\n');
+      process.stdout.write(saved(count, ledgerPath, style) + '\n' + schedule(style));
+    } else process.stdout.write(ansi(style, 2, 22)('Skipped. Save one later with "releasedrift snapshot".') + '\n');
   } finally { prompt.close(); }
 }
 
@@ -187,8 +185,9 @@ async function main(): Promise<void> {
   if (!options) { process.stdout.write(help); return; }
   if (options === 'version') { process.stdout.write(`${version()}\n`); return; }
   do {
-    const { results, live, baseline } = await runOnce(options);
-    process.stdout.write(options.json ? JSON.stringify(results.map(({ release, ...result }) => result), null, 2) + '\n' : options.explain ? explain(results) : table(results, detectStyle(process.stdout), options.all));
+    const { results, live, baseline, snapshot, saved: count } = await runOnce(options);
+    process.stdout.write(options.json ? JSON.stringify(results.map(({ release, ...result }) => result), null, 2) + '\n' : options.explain ? explainView(results, detectStyle(process.stdout)) : table(results, detectStyle(process.stdout), options.all, { version: version(), snapshot: options.command === 'snapshot' ? undefined : snapshot ?? null }));
+    if (count !== undefined && !options.json) process.stdout.write('\n' + saved(count, options.ledger ?? defaultLedgerPath(), detectStyle(process.stdout)));
     if (options.command === 'check' && !baseline && !options.json && !options.explain) await firstRun(options, live);
     const critical = results.some(result => result.verdict === 'DRIFTED' || result.verdict === 'MISMATCH');
     if (critical) {

@@ -27,8 +27,9 @@ test('CLI snapshots and detects a later digest change without network', async ()
   assert.equal(result[0].signals[0].confidence, 'high');
   const explained = spawnSync(process.execPath, ['--import', mock, cli, '--explain', 'tool', '--map', map], { env: { ...env, MOCK_DIGEST: 'b'.repeat(64) }, encoding: 'utf8' });
   assert.equal(explained.status, 1, explained.stderr);
-  assert.match(explained.stdout, /confidence: high/);
-  assert.match(explained.stdout, /Signal \[high\]/);
+  assert.match(explained.stdout, /DRIFTED {2}high confidence/);
+  assert.match(explained.stdout, /^Signals$/m);
+  assert.match(explained.stdout, /\[high\]$/m);
   assert.equal(run('check', 'a'.repeat(64)).status, 0);
   const rate = spawnSync(process.execPath, ['--import', mock, cli, 'check', '--map', map, '--json'], { env: { ...env, MOCK_RATE_LIMIT: '1' }, encoding: 'utf8' });
   assert.equal(rate.status, 2, rate.stderr);
@@ -62,7 +63,7 @@ test('CI style: --map-only with a committed ledger file', async () => {
   const run = (args, digest) => spawnSync(process.execPath, ['--import', mock, cli, ...args, '--map-only', '--map', map, '--ledger', ledger], { env: { ...env, MOCK_DIGEST: digest }, encoding: 'utf8' });
   const first = run(['check'], 'a'.repeat(64));
   assert.equal(first.status, 0, first.stderr);
-  assert.match(first.stderr, /No snapshot yet\. Run "releasedrift snapshot"/);
+  assert.match(first.stderr, /No snapshot yet\. Save one with releasedrift snapshot/);
   assert.doesNotMatch(first.stdout, /homebrew/i);
   assert.doesNotMatch(first.stdout, /scoop-tool/);
   assert.equal(run(['snapshot'], 'a'.repeat(64)).status, 0);

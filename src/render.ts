@@ -62,94 +62,164 @@ export function detail(result: Result): string {
       const when = dates.length ? ` on ${day(dates[0])}${day(dates[dates.length - 1]) !== day(dates[0]) ? ` to ${day(dates[dates.length - 1])}` : ''}` : '';
       parts.push(`${plural(late.length, 'asset')} uploaded late${when}`);
     }
-    return `${parts.join('; ') || result.reasons[0] || 'drift detected'}${result.confidence ? `, ${result.confidence} confidence` : ''}`;
+    return `${parts.join('; ') || result.reasons[0] || 'drift detected'}${result.confidence ? ` · ${result.confidence} confidence` : ''}`;
   }
   if (result.verdict === 'UNPROTECTED') return `mutable release${suffix}`;
   if (result.verdict === 'OK') return `immutable release${suffix}`;
+  if (unmapped(result)) return 'not mapped to a GitHub repository';
   const reason = result.reasons[0] ?? 'not checked';
-  return reason.charAt(0).toLowerCase() + reason.slice(1);
+  return /^GitHub/.test(reason) ? reason : reason.charAt(0).toLowerCase() + reason.slice(1);
 }
 
-export function table(results: Result[], style: Style, all = false): string {
-  if (!results.length) return 'No supported installed tools found. Add releasedrift.yml or use --map FILE.\n';
+export interface Context { version?: string; snapshot?: string | null }
+
+export function table(results: Result[], style: Style, all = false, context: Context = {}): string {
   const paint = painter(style);
+  const width = style.width ?? 100;
   const icon = (verdict: Verdict) => icons[verdict][style.unicode ? 0 : 1];
-  // By default only results that need attention get a row; the rest are grouped.
-  const grouped = (result: Result) => !all && (result.verdict === 'UNPROTECTED' || result.verdict === 'OK');
-  const shown = results.filter(result => !unmapped(result) && !grouped(result))
-    .sort((a, b) => order.indexOf(a.verdict) - order.indexOf(b.verdict) || a.tool.name.localeCompare(b.tool.name) || a.tool.version.localeCompare(b.tool.version));
-  const hidden = results.filter(unmapped);
+  const dot = style.unicode ? '·' : '-';
   const lines: string[] = [];
-  if (shown.length) {
-    const source = (result: Result) => result.tool.source ? `${result.tool.source.owner}/${result.tool.source.repo}` : 'unmapped';
-    const cap = (values: string[], header: string, max: number) => Math.min(max, Math.max(header.length, ...values.map(value => value.length)));
-    interface Column { header: string; width: number; value: (result: Result) => string; bold?: boolean }
-    const columns: Column[] = [
-      { header: 'TOOL', width: cap(shown.map(result => result.tool.name), 'TOOL', 24), value: result => result.tool.name, bold: true },
-      { header: 'VERSION', width: cap(shown.map(result => result.tool.version), 'VERSION', 14), value: result => result.tool.version },
-      { header: 'SOURCE', width: cap(shown.map(source), 'SOURCE', 32), value: source }
-    ];
-    const verdictWidth = 2 + Math.max(...shown.map(result => result.verdict.length));
-    const total = () => verdictWidth + columns.reduce((sum, column) => sum + column.width + 2, 0) + 2;
-    // On narrow terminals drop or shrink columns instead of wrapping rows.
-    if (style.width) {
-      const shrink = [
-        () => { const i = columns.findIndex(column => column.header === 'SOURCE'); if (i < 0) return false; columns.splice(i, 1); return true; },
-        () => { const tool = columns[0]; if (tool.width <= 14) return false; tool.width = Math.max(4, 14); return true; },
-        () => { const version = columns.find(column => column.header === 'VERSION'); if (!version || version.width <= 10) return false; version.width = 10; return true; },
-        () => { const i = columns.findIndex(column => column.header === 'VERSION'); if (i < 0) return false; columns.splice(i, 1); return true; }
-      ];
-      // Shrink while the detail column would be narrower than 40; only drop VERSION below 24.
-      shrink.forEach((step, i) => { if (total() + (i === shrink.length - 1 ? 24 : 40) > style.width!) step(); });
-    }
-    const room = style.width ? Math.max(12, style.width - total() - 1) : Infinity;
-    const cell = (text: string, width: number) => fit(text, width).padEnd(width);
-    lines.push(paint([fit('VERDICT', verdictWidth).padEnd(verdictWidth), ...columns.map(column => cell(column.header, column.width)), 'DETAIL'].join('  '), 'dim'));
-    for (const result of shown) {
-      const important = result.verdict === 'DRIFTED' || result.verdict === 'MISMATCH';
-      const verdict = paint(`${icon(result.verdict)} ${result.verdict}`.padEnd(verdictWidth), ...tone[result.verdict]);
-      const cells = columns.map(column => paint(cell(column.value(result), column.width), ...(column.bold ? (important ? ['bold'] as const : []) : ['dim'] as const)));
-      if (!important) {
-        lines.push([verdict, ...cells, paint(fit(detail(result), room), 'dim')].join('  ').trimEnd());
-        continue;
-      }
-      // Flagged rows wrap their detail under the DETAIL column instead of cutting it off.
-      const wrapped = wrap(detail(result), room);
-      lines.push([verdict, ...cells, wrapped[0]].join('  ').trimEnd());
-      const indent = ' '.repeat(total() - 0);
-      for (const rest of wrapped.slice(1)) lines.push(indent + rest);
-    }
+  const command = (text: string) => paint(text, 'cyan');
+  const checked = results.filter(result => result.release).length;
+  const meta = [
+    context.version,
+    results.length ? plural(results.length, 'tool') : undefined,
+    results.length ? plural(checked, 'release') : undefined,
+    context.snapshot === undefined || !results.length ? undefined : context.snapshot ? `snapshot ${day(context.snapshot)}` : 'no snapshot yet'
+  ].filter(Boolean).join(`  ${dot}  `);
+  lines.push('');
+  if (meta && 14 + meta.length < width) lines.push(paint('releasedrift', 'bold') + paint(`  ${meta}`, 'dim'), '');
+  else lines.push(paint('releasedrift', 'bold'), ...(meta ? [paint(fit(meta, width - 1), 'dim')] : []), '');
+
+  if (!results.length) {
+    lines.push('No tools found to check.', '',
+      paint('releasedrift looks for Homebrew, Go and Cargo installs. To check release', 'dim'),
+      paint('binaries you installed another way, list them in releasedrift.yml:', 'dim'), '',
+      '  ' + command('mytool: owner/repo@v1.2.3'), '',
+      paint('It is read from the current folder, or pass ', 'dim') + command('--map FILE') + paint('.', 'dim'));
+    return lines.join('\n') + '\n';
   }
-  const group = (items: Result[], label: string, colour: (keyof typeof codes)[], nameStyle: (keyof typeof codes)[]) => {
-    if (!items.length) return;
-    const names = [...new Set(items.map(result => result.tool.name))];
-    const head = `${label}: `;
-    const room = style.width ? Math.max(20, style.width - head.length - 1) : Infinity;
-    let list = names.join(', ');
-    if (list.length > room) {
-      // Cut at a name boundary and say how many were left out.
-      let kept = names.length;
-      const tail = (n: number) => `, and ${names.length - n} more`;
-      while (kept > 1 && names.slice(0, kept).join(', ').length + tail(kept).length > room) kept--;
-      list = names.slice(0, kept).join(', ') + tail(kept);
+
+  const flagged = results.filter(result => result.verdict === 'DRIFTED' || result.verdict === 'MISMATCH')
+    .sort((a, b) => order.indexOf(a.verdict) - order.indexOf(b.verdict) || a.tool.name.localeCompare(b.tool.name));
+  const badge = (verdict: Verdict) => style.color ? `\u001b[41m\u001b[97m\u001b[1m ${verdict} \u001b[22m\u001b[39m\u001b[49m` : `${icon(verdict)} ${verdict}`;
+  const badgeWidth = 2 + Math.max(0, ...flagged.map(result => result.verdict.length));
+  for (const result of flagged) {
+    const name = `${result.tool.name} ${result.tool.version}`;
+    const source = result.tool.source ? `${result.tool.source.owner}/${result.tool.source.repo}` : '';
+    const head = badgeWidth + 1 + name.length + (source ? 5 + source.length : 0) <= width - 1;
+    lines.push(badge(result.verdict) + ' '.repeat(badgeWidth - result.verdict.length - (style.color ? 2 : 2) + 1) + paint(fit(name, width - badgeWidth - 2), 'bold') + (source && head ? paint(`  ${dot}  ${source}`, 'dim') : ''));
+    for (const part of wrap(detail(result), width - badgeWidth - 2)) lines.push(' '.repeat(badgeWidth + 1) + part);
+    lines.push('');
+  }
+
+  const unmappedTools = results.filter(unmapped);
+  const notChecked = results.filter(result => result.verdict === 'UNKNOWN' && !unmapped(result));
+  const open = results.filter(result => result.verdict === 'UNPROTECTED');
+  const okay = results.filter(result => result.verdict === 'OK');
+  if (all) {
+    // Every tool on its own line, most important first.
+    const rest = [...open, ...okay, ...notChecked, ...unmappedTools];
+    const nameWidth = Math.min(24, Math.max(0, ...rest.map(result => result.tool.name.length)));
+    const versionWidth = Math.min(12, Math.max(0, ...rest.map(result => result.tool.version.length)));
+    for (const result of rest) {
+      const lead = `${icon(result.verdict)} ${fit(result.tool.name, nameWidth).padEnd(nameWidth)}  ${fit(result.tool.version, versionWidth).padEnd(versionWidth)}  `;
+      const colour = result.verdict === 'UNPROTECTED' ? 'yellow' : result.verdict === 'OK' ? 'green' : 'dim';
+      lines.push(paint(lead.slice(0, 1), colour) + lead.slice(1) + paint(fit(detail(result), Math.max(12, width - lead.length - 1)), 'dim'));
     }
-    lines.push(paint(head, ...colour) + paint(list, ...nameStyle));
-  };
-  const okay = results.filter(result => grouped(result) && result.verdict === 'OK');
-  const open = results.filter(result => grouped(result) && result.verdict === 'UNPROTECTED');
-  if ((okay.length || open.length || hidden.length) && lines.length) lines.push('');
-  group(open, `${icon('UNPROTECTED')} ${open.length} mutable`, tone.UNPROTECTED, ['dim']);
-  group(okay, `${icon('OK')} ${okay.length} immutable`, tone.OK, ['dim']);
-  group(hidden, `${icon('UNKNOWN')} ${hidden.length} not on GitHub`, ['dim'], ['dim']);
+    if (rest.length) lines.push('');
+  } else {
+    const groups: [string, string, Result[], keyof typeof codes][] = [
+      [icon('UNPROTECTED'), 'mutable', open, 'yellow'],
+      [icon('OK'), 'immutable', okay, 'green'],
+      [icon('UNKNOWN'), 'not checked', notChecked, 'dim'],
+      [style.unicode ? '·' : '.', 'not on GitHub', unmappedTools, 'dim']
+    ];
+    const used = groups.filter(group => group[2].length);
+    const labelWidth = Math.max(0, ...used.map(([, label]) => label.length));
+    const countWidth = Math.max(0, ...used.map(group => String(group[2].length).length));
+    for (const [mark, label, items, colour] of used) {
+      const lead = `${mark} ${label.padEnd(labelWidth)}  ${String(items.length).padStart(countWidth)}  `;
+      const names = [...new Set(items.map(result => result.tool.name))];
+      const room = width - lead.length - 1;
+      let kept = names.length;
+      const tail = (n: number) => n < names.length ? `, and ${names.length - n} more` : '';
+      while (kept > 1 && names.slice(0, kept).join(', ').length + tail(kept).length > room) kept--;
+      const list = fit(names.slice(0, kept).join(', ') + tail(kept), room);
+      lines.push(paint(lead.slice(0, 1), colour) + paint(lead.slice(1), colour === 'dim' ? 'dim' : 'bold') + paint(list, 'dim'));
+    }
+    if (used.length) lines.push('');
+  }
+
   const counts = new Map<Verdict, number>();
   for (const result of results) counts.set(result.verdict, (counts.get(result.verdict) ?? 0) + 1);
-  const summary = order.filter(verdict => counts.has(verdict)).map(verdict => paint(`${icon(verdict)} ${counts.get(verdict)} ${verdict.toLowerCase()}`, ...tone[verdict]));
-  lines.push('', summary.join(paint('  ·  ', 'dim')));
-  const problem = counts.has('DRIFTED') || counts.has('MISMATCH');
-  const more = !all && (okay.length || open.length) ? ' --all lists every tool.' : '';
-  const hint = (problem ? 'Review flagged tools with --explain TOOL before acting; many late uploads are benign.' : 'Use --explain TOOL for evidence, notes and what was not checked.') + more;
-  lines.push(paint(style.width && hint.length >= style.width ? (problem ? 'Review flagged tools with --explain TOOL.' : 'Details: --explain TOOL.') + (more && style.width > 60 ? more : '') : hint, 'dim'));
-  return lines.join('\n') + '\n';
+  const next = (cmd: string, why: string) => {
+    const text = `  ${cmd}`;
+    lines.push(paint('Next', 'dim') + command(text) + (text.length + 4 + why.length + 3 < width ? paint(`   ${why}`, 'dim') : ''));
+  };
+  if (flagged.length) {
+    const what = flagged.some(result => result.verdict === 'MISMATCH') && !flagged.some(result => result.verdict === 'DRIFTED') ? 'disagrees with a pinned hash' : 'changed after publishing';
+    const verdict = `${icon('DRIFTED')} ${flagged.length === 1 ? '1 release' : `${flagged.length} releases`} ${what}.`;
+    const aside = ' Often benign; review before acting.';
+    lines.push(paint(verdict, 'red', 'bold') + (verdict.length + aside.length < width ? paint(aside, 'dim') : ''));
+    next(`releasedrift --explain ${flagged[0].tool.name}`, 'see each changed asset');
+  } else if (results.some(result => result.error)) {
+    lines.push(paint(`${icon('UNKNOWN')} Some releases could not be checked; the run is incomplete.`, 'yellow', 'bold'));
+    next('releasedrift --all', 'see which ones and why');
+  } else {
+    const aside = context.snapshot ? ' No release assets changed since your snapshot.' : checked ? ` No recent changes in ${plural(checked, 'release')}.` : '';
+    lines.push(paint(`${icon('OK')} All clear.`, 'green', 'bold') + (aside.length + 12 < width ? paint(aside, 'dim') : ''));
+    if (!all && results.length > flagged.length) next('releasedrift --all', 'every tool, one per line');
+  }
+  return lines.map(line => line.trimEnd()).join('\n') + '\n';
+}
+
+/** The --explain view: one tool's evidence, grouped and wrapped for reading. */
+export function explainView(results: Result[], style: Style): string {
+  const paint = painter(style);
+  const width = Math.min(style.width ?? 100, 100);
+  const icon = (verdict: Verdict) => icons[verdict][style.unicode ? 0 : 1];
+  const bullet = style.unicode ? '•' : '-';
+  const dot = style.unicode ? '·' : '-';
+  const out: string[] = [''];
+  const when = (text: string) => text.replace(/(\d{4}-\d\d-\d\d)T(\d\d:\d\d):\d\d(?:\.\d+)?Z/g, '$1 $2 UTC');
+  const block = (lines: string[], indent: number, colour?: keyof typeof codes) => {
+    for (const line of lines.map(when)) for (const part of wrap(line, width - indent - 1)) out.push(' '.repeat(indent) + (colour ? paint(part, colour) : part));
+  };
+  const section = (title: string, items: string[], mark: string, colour?: keyof typeof codes) => {
+    if (!items.length) return;
+    out.push(paint(title, 'bold'));
+    for (const item of items) {
+      // "asset: what happened" reads better as the asset on one line and the detail under it.
+      const split = /^([^\s:]+): (.+)$/.exec(item);
+      const head = split ? split[1] : item;
+      out.push(`  ${colour ? paint(mark, colour) : mark} ${fit(head, width - 5)}`);
+      if (split) block([split[2]], 4, 'dim');
+    }
+    out.push('');
+  };
+  for (const result of results) {
+    const flagged = result.verdict === 'DRIFTED' || result.verdict === 'MISMATCH';
+    const label = style.color && flagged ? `\u001b[41m\u001b[97m\u001b[1m ${result.verdict} \u001b[22m\u001b[39m\u001b[49m` : paint(`${icon(result.verdict)} ${result.verdict}`, ...tone[result.verdict]);
+    out.push(paint(`${result.tool.name} ${result.tool.version}`, 'bold') + '  ' + label + (result.confidence ? paint(`  ${result.confidence} confidence`, 'dim') : ''));
+    const where = [
+      result.tool.source ? `${result.tool.source.owner}/${result.tool.source.repo}` : 'not mapped to GitHub',
+      result.tag ? `tag ${result.tag}` : undefined,
+      `found by ${result.tool.evidence.discoverer} (${result.tool.evidence.detail})`
+    ].filter(Boolean).join(`  ${dot}  `);
+    block([where], 0, 'dim');
+    if (result.tool.evidence.assetUrl) block([`download ${result.tool.evidence.assetUrl}`], 0, 'dim');
+    if (result.tool.evidence.sha256) block([`pinned SHA-256 ${result.tool.evidence.sha256}`], 0, 'dim');
+    out.push('');
+    const signals = result.signals.filter(signal => !signal.informational);
+    section('Signals', signals.map(signal => `${signal.detail} [${signal.confidence}]`), icon('DRIFTED'), 'red');
+    section('Notes', result.signals.filter(signal => signal.informational).map(signal => signal.detail), bullet, 'yellow');
+    section('Reasons', result.reasons.filter(reason => !result.signals.some(signal => reason.startsWith(signal.detail))), bullet);
+    section('Checked', result.checked, icon('OK'), 'green');
+    section('Not checked', result.unchecked, bullet);
+    if (flagged) out.push(paint('Late uploads are often benign, such as a signature or build added later.', 'dim'), paint('Compare with the project\'s release notes or ask the maintainers before acting.', 'dim'), '');
+  }
+  return out.map(line => line.trimEnd()).join('\n') + '\n';
 }
 
 /** A one-line progress indicator on stderr, only when stderr is a terminal. */

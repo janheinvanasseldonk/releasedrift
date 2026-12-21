@@ -5,7 +5,7 @@ A GitHub release asset can be replaced after it is published, with the same tag 
 ![releasedrift checking five manually mapped releases, saving a snapshot, then explaining one result](https://raw.githubusercontent.com/janheinvanasseldonk/releasedrift/main/demo.gif)
 
 ```sh
-npx releasedrift@0.1.5
+npx releasedrift@0.1.6
 ```
 
 The first run finds tools installed with Homebrew, Go and Cargo, checks their GitHub releases, and offers to save the result as a snapshot. After that, `releasedrift check` exits 1 when an asset has changed since the snapshot. Run it on a schedule: from cron or launchd on a machine, or [in CI](#use-in-ci).
@@ -25,9 +25,9 @@ The default 10 minute window is configurable with `--grace 30m`. Use `--explain 
 ## Use it on a machine
 
 ```sh
-npx releasedrift@0.1.5 snapshot        # save a baseline
-npx releasedrift@0.1.5 check           # compare with it; exit 1 on drift
-npx releasedrift@0.1.5 --explain fd    # evidence for one tool
+npx releasedrift@0.1.6 snapshot        # save a baseline
+npx releasedrift@0.1.6 check           # compare with it; exit 1 on drift
+npx releasedrift@0.1.6 --explain fd    # evidence for one tool
 ```
 
 `watch --interval 1h` repeats the check and stops at the first drift. Release binaries you install by hand can be added to `./releasedrift.yml` as `name: owner/repo@tag`.
@@ -43,7 +43,7 @@ ripgrep: BurntSushi/ripgrep@15.1.0
 ```
 
 ```sh
-npx releasedrift@0.1.5 snapshot --map-only --map .github/releasedrift/map.yml --ledger .github/releasedrift/ledger.json
+npx releasedrift@0.1.6 snapshot --map-only --map .github/releasedrift/map.yml --ledger .github/releasedrift/ledger.json
 git add .github/releasedrift
 ```
 
@@ -67,7 +67,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: >
-          npx --yes releasedrift@0.1.5 check
+          npx --yes releasedrift@0.1.6 check
           --map-only --map .github/releasedrift/map.yml
           --ledger .github/releasedrift/ledger.json
 ```
@@ -77,7 +77,7 @@ This repository runs the same check in its own [workflow](.github/workflows/drif
 ## Trusting releasedrift itself
 
 - Pin a version, as in the examples above. `npx releasedrift` without a version can run an older copy cached on your machine, or a newer release you have not reviewed.
-- Every GitHub release of `releasedrift` is [immutable](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases); check one with `gh release verify v0.1.5 -R janheinvanasseldonk/releasedrift`.
+- Every GitHub release of `releasedrift` is [immutable](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases); check one with `gh release verify v0.1.6 -R janheinvanasseldonk/releasedrift`.
 - Since 0.1.1 the npm package is published from GitHub Actions with [trusted publishing](https://docs.npmjs.com/trusted-publishers) and signed provenance that links it to the release commit. After installing, `npm audit signatures` checks it.
 - It has no runtime dependencies, never runs the tools it checks, and only talks to `api.github.com`.
 
@@ -107,7 +107,7 @@ Release metadata is a signal, not a complete history. A replaced asset can retai
 
 ### Output
 
-The default table gives a row to each tool that needs attention (`MISMATCH`, `DRIFTED` first, then `UNKNOWN`), lists unprotected, immutable and unmapped tools on one line each, and ends with a summary. `--all` gives every tool a row. On narrow terminals it drops the source and version columns rather than wrapping. In a terminal it is coloured and shows progress on stderr while it scans. Colour is turned off when output is piped, when `NO_COLOR` is set, and in `--json`; `FORCE_COLOR=1` turns it on. Use `--explain TOOL` for every signal, note and unchecked field.
+The default output starts with a header (version, tools, releases checked and snapshot date). Each `DRIFTED` or `MISMATCH` release gets its own entry with a one-line reason. Unprotected, immutable, unchecked and unmapped tools are listed on one line each, and the output ends with a verdict and the next command to run. `--all` gives every tool its own line with its reason. Lines fit the terminal width. In a terminal it is coloured and shows progress on stderr while it scans. Colour is turned off when output is piped, when `NO_COLOR` is set, and in `--json`; `FORCE_COLOR=1` turns it on. `--explain TOOL` lists every signal, note, check and gap for one tool.
 
 ### What gets discovered
 
@@ -143,18 +143,21 @@ The CLI's own HTTP requests go only to `api.github.com`, and redirects are rejec
 
 ## Example result
 
-A scan of 104 Homebrew formulae and casks on an Apple M1 Pro (19 December 2026, default settings; most scans took about 6 seconds) reported 0 `MISMATCH`, 1 `DRIFTED`, 45 `UNPROTECTED`, 3 `OK` and 55 `UNKNOWN` (48 not mapped to GitHub, 5 releases without assets, 2 without a release for any tag tried). Homebrew's pinned SHA-256 matched GitHub's digest for all 11 release assets where both were available. With 0.1.4 the default table for that scan fits on one screen:
+A scan of 104 Homebrew formulae and casks on an Apple M1 Pro (19 December 2026, default settings; most scans took about 6 seconds) reported 0 `MISMATCH`, 1 `DRIFTED`, 45 `UNPROTECTED`, 3 `OK` and 55 `UNKNOWN` (48 not mapped to GitHub, 5 releases without assets, 2 without a release for any tag tried). Homebrew's pinned SHA-256 matched GitHub's digest for all 11 release assets where both were available. With 0.1.6, at 80 columns, the default output for that scan is:
 
 ```text
-VERDICT    TOOL            VERSION         SOURCE                       DETAIL
-✖ DRIFTED  jpeg-turbo      3.2.1           libjpeg-turbo/libjpeg-turbo  4 assets uploaded late on 2026-12-02, high confidence
-? UNKNOWN  argon2          20190702_1      P-H-C/phc-winner-argon2      release has no API-listed assets
-...
-▲ 45 mutable: age, brotli, c-ares, fd, fmt, fzf, gd, icu4c@78, icu4c@79, kitty, libavif, …, and 23 more
-✔ 3 immutable: ada-url, gh, openssl@4
-? 48 not on GitHub: aom, apr, apr-util, autoconf, ca-certificates, curl, dav1d, ffmpeg, …, and 32 more
+releasedrift  0.1.6  ·  104 tools  ·  54 releases  ·  no snapshot yet
 
-✖ 1 drifted  ·  ▲ 45 unprotected  ·  ✔ 3 ok  ·  ? 55 unknown
+✖ DRIFTED jpeg-turbo 3.2.1  ·  libjpeg-turbo/libjpeg-turbo
+          4 assets uploaded late on 2026-12-02 · high confidence
+
+▲ mutable        45  age, brotli, c-ares, fd, fmt, fzf, gd, and 30 more
+✔ immutable       3  ada-url, gh, openssl@4
+? not checked     7  argon2, hdrhistogram_c, libvpx, llhttp, luajit, and 2 more
+· not on GitHub  48  aom, apr, apr-util, autoconf, ca-certificates, and 38 more
+
+✖ 1 release changed after publishing. Often benign; review before acting.
+Next  releasedrift --explain jpeg-turbo   see each changed asset
 ```
 
 The one `DRIFTED` result was `jpeg-turbo` 3.2.1: four `.deb.sig` signature files were uploaded by the release author on 2 December 2026, five weeks after the release was published. That fits a maintainer adding signatures later and may be benign. With `--strict`, six more releases are `DRIFTED`, and the default run shows them as notes instead:
