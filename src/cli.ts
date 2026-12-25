@@ -121,6 +121,13 @@ async function discover(map?: string, mapOnly = false): Promise<InstalledTool[]>
   const overrides = await manualMap(file, map === undefined);
   if (mapOnly && !overrides.length) throw new Error('--map-only needs a map: pass --map FILE or add ./releasedrift.yml');
   const manualNames = new Set(overrides.map(tool => tool.name));
+  const replaced = output.filter(tool => manualNames.has(tool.name));
+  if (replaced.length) {
+    const label = shown(file);
+    for (const tool of replaced) {
+      process.stderr.write(`${label} overrides ${tool.evidence.discoverer}'s ${tool.name}\n`);
+    }
+  }
   const tools = [...output.filter(tool => !manualNames.has(tool.name)), ...overrides];
   if (errors.length) process.stderr.write(errors.map(message => `Discovery: ${message}\n`).join(''));
   return tools.sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version));

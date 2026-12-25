@@ -163,3 +163,21 @@ test('a new version that is not in the snapshot is not called all clear', async 
   assert.match(check.stdout, /Next {2}releasedrift snapshot/);
   assert.equal(JSON.parse(run(['check', '--json']).stdout)[0].snapshot, 'missing');
 });
+
+test('warns when a local releasedrift.yml overrides a discovered tool without breaking --json', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'releasedrift-override-'));
+  const scoop = join(home, 'scoop');
+  const current = join(scoop, 'apps', 'scoop-tool', 'current');
+  await mkdir(current, { recursive: true });
+  await writeFile(join(current, 'manifest.json'), JSON.stringify({
+    version: '1.2.3', url: 'https://github.com/acme/tool/releases/download/v1.2.3/tool.tar.gz', hash: 'a'.repeat(64)
+  }));
+  await writeFile(join(home, 'releasedrift.yml'), 'scoop-tool: acme/tool@v1.2.3\n');
+  const env = { ...process.env, RELEASEDRIFT_HOME: join(home, 'state'), SCOOP: scoop, CARGO_HOME: join(home, 'cargo'), GOBIN: join(home, 'go', 'bin'), PATH: join(home, 'empty'), GITHUB_TOKEN: '', CI: 'true' };
+  const result = spawnSync(process.execPath, ['--import', mock, resolve('dist/cli.js'), 'check', '--json'], { cwd: home, env, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /releasedrift\.yml overrides scoop's scoop-tool/i);
+  const parsed = JSON.parse(result.stdout);
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0].tool.name, 'scoop-tool');
+});
