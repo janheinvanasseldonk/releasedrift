@@ -176,18 +176,22 @@ async function auditOne(tool: InstalledTool, client: GitHubClient, graceMinutes:
     if (!tool.source) return { tool, verdict: 'UNKNOWN', reasons: [tool.evidence.detail.startsWith('Discovery failed:') ? tool.evidence.detail : 'GitHub repository could not be determined locally'], checked: [], unchecked: ['release metadata'], signals: [], error: tool.evidence.detail.startsWith('Discovery failed:') };
     try {
       const source = tool.source;
+      const manual = tool.evidence.discoverer === 'manual';
       const known = (tag: string) => !!policy.snapshotted?.has(`${source.owner}/${source.repo}`.toLowerCase() + `@${tag}`);
       // A tag in the snapshot is asked first, so a release republished under
       // another spelling of the tag cannot take its place unnoticed.
       const all = tagCandidates(tool);
       const candidates = [...all.filter(known), ...all.filter(tag => !known(tag))];
       for (const [index, tag] of candidates.entries()) {
-        const release = await client.release(source, tag, known(tag));
+        const release = await client.release(source, tag, manual || known(tag));
         if (!release) continue;
         const result = assess(tool, release, graceMinutes, policy);
         if (index > 0) result.checked.push(`release tag ${tag} found after trying ${candidates.slice(0, index).join(', ')}`);
         return result;
       }
+      // Someone typed this map entry, so finding nothing means a mistake in it.
+      // A release in the snapshot did exist; compareLedger reports it as deleted.
+      if (manual && !candidates.some(known)) return { tool, tag: candidates[0], verdict: 'UNKNOWN', reasons: [`No GitHub release found for ${source.owner}/${source.repo}@${candidates[0]}; check the repository and tag in ${tool.evidence.detail}`], checked: [], unchecked: ['release metadata'], signals: [], error: true };
       return { tool, tag: candidates[0], verdict: 'UNKNOWN', reasons: [`No GitHub release found for tag ${candidates.join(', ')}`], checked: [], unchecked: ['release metadata'], signals: [] };
     } catch (error: any) {
       return { tool, verdict: 'UNKNOWN', reasons: [error.message ?? String(error)], checked: [], unchecked: ['release metadata'], signals: [], error: true };

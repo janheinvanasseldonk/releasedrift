@@ -53,14 +53,17 @@ export async function readLedger(path = defaultLedgerPath()): Promise<Ledger | u
   }
 }
 
+/** Whether writeSnapshot can save this result. */
+export const savable = (result: Result) => !!result.release && !!result.tool.source && !!result.tag && Array.isArray(result.release.assets);
+
 export async function writeSnapshot(results: Result[], path = defaultLedgerPath()): Promise<number> {
   const ledger = await readLedger(path) ?? { version: 1 as const, releases: {} };
   let count = 0;
   for (const result of results) {
-    if (!result.release || !result.tool.source || !result.tag || !Array.isArray(result.release.assets)) continue;
+    if (!savable(result)) continue;
     ledger.releases[releaseKey(result)] = {
       captured_at: new Date().toISOString(),
-      assets: result.release.assets.map(({ name, id, digest, created_at, updated_at }) => ({ name, id, digest, created_at, updated_at }))
+      assets: result.release!.assets!.map(({ name, id, digest, created_at, updated_at }) => ({ name, id, digest, created_at, updated_at }))
     };
     count++;
   }
