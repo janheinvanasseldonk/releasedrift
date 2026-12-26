@@ -107,7 +107,7 @@ function parseArgs(args: string[]): Options | 'version' | undefined {
   return { command, map, explain, grace, recent, strict, all, mapOnly, ledger, only, interval, json };
 }
 
-async function discover(map?: string, mapOnly = false): Promise<InstalledTool[]> {
+async function discover(map?: string, mapOnly = false): Promise<{ tools: InstalledTool[]; notes: string[] }> {
   const output: InstalledTool[] = [];
   const errors: string[] = [];
   for (const finder of mapOnly ? [] : [homebrew, goBinaries, cargo, pipx, scoop]) {
@@ -121,9 +121,17 @@ async function discover(map?: string, mapOnly = false): Promise<InstalledTool[]>
   const overrides = await manualMap(file, map === undefined);
   if (mapOnly && !overrides.length) throw new Error('--map-only needs a map: pass --map FILE or add ./releasedrift.yml');
   const manualNames = new Set(overrides.map(tool => tool.name));
+  const seen = new Set<string>();
+  const notes: string[] = [];
+  const label = shown(file);
+  for (const tool of output) {
+    if (!manualNames.has(tool.name) || seen.has(tool.name)) continue;
+    seen.add(tool.name);
+    notes.push(`${label} overrides ${tool.evidence.discoverer}'s ${tool.name}\n`);
+  }
   const tools = [...output.filter(tool => !manualNames.has(tool.name)), ...overrides];
   if (errors.length) process.stderr.write(errors.map(message => `Discovery: ${message}\n`).join(''));
-  return tools.sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version));
+  return { tools: tools.sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version)), notes };
 }
 
 interface Run { results: Result[]; live: Result[]; baseline: boolean; snapshot?: string | null; saved?: number; rateLimitedUntil?: number }
@@ -131,6 +139,7 @@ interface Run { results: Result[]; live: Result[]; baseline: boolean; snapshot?:
 async function runOnce(options: Options): Promise<Run> {
   const status = progress(process.stderr, detectStyle(process.stderr));
   let live: Result[];
+  let overrideNotes: string[] = [];
   let rateLimitedUntil: number | undefined;
   const ledgerPath = options.ledger ?? defaultLedgerPath();
   const ledger = options.command === 'snapshot' ? undefined : await readLedger(ledgerPath);
@@ -139,7 +148,8 @@ async function runOnce(options: Options): Promise<Run> {
   if (options.ledger && options.command !== 'snapshot' && !ledger) throw new Error(`snapshot file ${shown(ledgerPath)} not found. Create it with: releasedrift snapshot --ledger ${shown(ledgerPath)}`);
   try {
     status.update('Reading local inventory');
-    const discovered = await discover(options.map, options.mapOnly);
+    const { tools: discovered, notes } = await discover(options.map, options.mapOnly);
+    overrideNotes = notes;
     const tools = options.explain ? discovered.filter(tool => tool.name === options.explain) : discovered;
     if (options.explain && !tools.length) throw new Error(`Tool ${options.explain} was not found in local inventory`);
     const token = await authToken();
@@ -152,7 +162,10 @@ async function runOnce(options: Options): Promise<Run> {
     live = await audit(tools, client, options.grace / 60_000, { strict: options.strict, recentMs: options.recent, snapshotted: new Set(Object.keys(ledger?.releases ?? {})) }, done => status.update(`Checking GitHub releases ${done}/${mapped}`));
     await client.saveCache();
     rateLimitedUntil = client.rateLimitedUntil;
-  } finally { status.done(); }
+  } finally {
+    status.done();
+    for (const note of overrideNotes) process.stderr.write(note);
+  }
   if (options.command === 'snapshot') {
     const picked = options.only ? live.filter(result => options.only!.includes(result.tool.name)) : live;
     const missing = (options.only ?? []).filter(name => !live.some(result => result.tool.name === name));

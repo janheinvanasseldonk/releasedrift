@@ -176,3 +176,26 @@ test('help is suggested, and a zero grace window is accepted', () => {
   assert.equal(interval.status, 2);
   assert.match(interval.stderr, /Invalid duration 0s/);
 });
+
+test('warns once per tool when a local releasedrift.yml overrides a discovered tool without breaking --json', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'releasedrift-override-'));
+  const scoop = join(home, 'scoop');
+  const current = join(scoop, 'apps', 'scoop-tool', 'current');
+  await mkdir(current, { recursive: true });
+  await writeFile(join(current, 'manifest.json'), JSON.stringify({
+    version: '1.2.3', url: 'https://github.com/acme/tool/releases/download/v1.2.3/tool.tar.gz', hash: 'a'.repeat(64)
+  }));
+  // Add a second discovered version of the same tool via cargo-like? Or verify the scoop entry matches once.
+  const cargoHome = join(home, 'cargo');
+  await mkdir(cargoHome, { recursive: true });
+  await writeFile(join(cargoHome, '.crates.toml'), '[v1]\n"scoop-tool 1.0.0 (registry+https://github.com/rust-lang/crates.io-index)" = ["scoop-tool"]\n');
+  await writeFile(join(home, 'releasedrift.yml'), 'scoop-tool: acme/tool@v1.2.3\n');
+  const env = { ...process.env, RELEASEDRIFT_HOME: join(home, 'state'), SCOOP: scoop, CARGO_HOME: cargoHome, GOBIN: join(home, 'go', 'bin'), PATH: join(home, 'empty'), GITHUB_TOKEN: '', CI: 'true' };
+  const result = spawnSync(process.execPath, ['--import', mock, resolve('dist/cli.js'), 'check', '--json'], { cwd: home, env, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  const matches = result.stderr.match(/releasedrift\.yml overrides .+?'s scoop-tool/gi) ?? [];
+  assert.equal(matches.length, 1, result.stderr);
+  const parsed = JSON.parse(result.stdout);
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0].tool.name, 'scoop-tool');
+});
