@@ -120,6 +120,54 @@ test('snapshot --only accepts one tool and leaves the rest of the baseline alone
   assert.match(wrong.stderr, /--only is available with snapshot only/);
 });
 
+test('a typo in the map or an empty ledger fails instead of passing', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'releasedrift-typo-'));
+  const map = join(home, 'map.yml');
+  const ledger = join(home, 'ledger.json');
+  await writeFile(map, 'tool: acme/tool@v1.2.3\n');
+  const cli = resolve('dist/cli.js');
+  const env = { ...process.env, RELEASEDRIFT_HOME: join(home, 'state'), GITHUB_TOKEN: 'fixture', CI: 'true' };
+  const run = (args, extra = {}) => spawnSync(process.execPath, ['--import', mock, cli, ...args, '--map-only', '--map', map, '--ledger', ledger], { env: { ...env, ...extra }, encoding: 'utf8' });
+  // No ledger file yet: a snapshot that cannot find the release must not create one.
+  const first = run(['snapshot'], { MOCK_MISSING: '1' });
+  assert.equal(first.status, 2);
+  assert.match(first.stderr, /snapshot not saved:\n {2}tool: No GitHub release found for acme\/tool@v1\.2\.3; check the repository and tag in .*map\.yml:1/);
+  await assert.rejects(readFile(ledger), { code: 'ENOENT' });
+  // The release appears: the earlier 404 is not reused from the cache.
+  assert.equal(run(['snapshot']).status, 0);
+  const saved = await readFile(ledger, 'utf8');
+  // An existing ledger is left alone.
+  await writeFile(map, 'tool: acme/tool@v1.2.33\n');
+  assert.equal(run(['snapshot'], { MOCK_MISSING: '1' }).status, 2);
+  assert.equal(run(['snapshot', '--only', 'tool'], { MOCK_RATE_LIMIT: '1' }).status, 2);
+  assert.equal(await readFile(ledger, 'utf8'), saved);
+  const check = run(['check'], { MOCK_MISSING: '1' });
+  assert.equal(check.status, 2);
+  assert.doesNotMatch(check.stdout, /All clear/);
+  await writeFile(ledger, JSON.stringify({ version: 1, releases: {} }));
+  const empty = run(['check']);
+  assert.equal(empty.status, 2);
+  assert.match(empty.stderr, /ledger\.json has no releases in it/);
+});
+
+test('a discovered tool without a release does not fail the check or block a snapshot', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'releasedrift-norelease-'));
+  const scoop = join(home, 'scoop');
+  const current = join(scoop, 'apps', 'scoop-tool', 'current');
+  await mkdir(current, { recursive: true });
+  await writeFile(join(current, 'manifest.json'), JSON.stringify({
+    version: '1.2.3', url: 'https://github.com/acme/tool/releases/download/v1.2.3/tool.tar.gz', hash: 'a'.repeat(64)
+  }));
+  const env = { ...process.env, RELEASEDRIFT_HOME: join(home, 'state'), SCOOP: scoop, CARGO_HOME: join(home, 'cargo'), GOBIN: join(home, 'go', 'bin'), PATH: join(home, 'empty'), GITHUB_TOKEN: '', CI: 'true', MOCK_MISSING: '1' };
+  const run = args => spawnSync(process.execPath, ['--import', mock, resolve('dist/cli.js'), ...args], { cwd: home, env, encoding: 'utf8' });
+  assert.equal(run(['check']).status, 0);
+  assert.equal(run(['snapshot']).status, 0);
+  // Naming it is asking for that release.
+  const only = run(['snapshot', '--only', 'scoop-tool']);
+  assert.equal(only.status, 2);
+  assert.match(only.stderr, /scoop-tool: No GitHub release found for tag v1\.2\.3/);
+});
+
 test('a release deleted after the snapshot fails the check, every time', async () => {
   const home = await mkdtemp(join(tmpdir(), 'releasedrift-deleted-'));
   const map = join(home, 'map.yml');
@@ -139,11 +187,11 @@ test('a release deleted after the snapshot fails the check, every time', async (
   assert.equal(human.status, 1, human.stderr);
   assert.match(human.stdout, /release deleted since snapshot/);
   assert.doesNotMatch(human.stdout, /All clear/);
-  // Without a snapshot entry a missing release is still just "not checked".
+  // A map entry that was never in the snapshot is a mistake in the map, not drift.
   const other = join(home, 'other.yml');
   await writeFile(other, 'tool: acme/tool@v9.9.9\n');
   const unknown = spawnSync(process.execPath, ['--import', mock, cli, 'check', '--json', '--map', other], { env: { ...env, MOCK_MISSING: '1' }, encoding: 'utf8' });
-  assert.equal(unknown.status, 0, unknown.stderr);
+  assert.equal(unknown.status, 2, unknown.stderr);
   assert.equal(JSON.parse(unknown.stdout)[0].verdict, 'UNKNOWN');
 });
 
