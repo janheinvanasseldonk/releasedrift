@@ -140,7 +140,7 @@ export function compareLedger(results: Result[], ledger?: Ledger, strict = false
     });
     const all = [...signals, ...result.signals];
     const reasons = [...signals.map(signal => signal.detail), ...result.reasons];
-    if (signals.some(signal => !signal.informational)) return { ...result, snapshot: 'covered', verdict: 'DRIFTED', confidence: 'high', signals: all, reasons, checked };
+    if (signals.some(signal => !signal.informational)) return { ...result, snapshot: 'covered', verdict: result.verdict === 'MISMATCH' ? 'MISMATCH' : 'DRIFTED', confidence: 'high', signals: all, reasons, checked };
     if (result.verdict === 'DRIFTED' || result.verdict === 'MISMATCH' || !signals.some(signal => signal.scope === 'added-file')) return { ...result, snapshot: 'covered', signals: all, reasons, checked };
     return { ...result, snapshot: 'covered', verdict: 'CHANGED', confidence: undefined, signals: all, reasons: ['New files were added to the release since the snapshot; the files that were already there did not change', ...reasons], checked };
   });

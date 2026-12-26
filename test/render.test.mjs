@@ -75,3 +75,14 @@ test('the header says how much of the scan the snapshot covers', () => {
   const full = table([result('a', 'OK', { snapshot: 'covered' })], { color: false, unicode: false }, false, { snapshot: '2026-12-20T10:00:00Z' });
   assert.match(full.split('\n')[1], /snapshot 2026-12-20$/);
 });
+
+test('a deleted release gets its own footer line, and --all is not suggested twice', () => {
+  const deleted = result('gone', 'DRIFTED', { confidence: 'high', signals: [{ kind: 'release-deleted', detail: 'v1.0.0: release deleted since snapshot', confidence: 'high' }] });
+  const out = table([deleted], { color: false, unicode: false, width: 100 }, false, { snapshot: '2026-12-20T10:00:00Z' });
+  assert.match(out, /^X 1 release was deleted since your snapshot\.$/m);
+  assert.doesNotMatch(out, /changed after publishing/);
+  assert.doesNotMatch(out, /Often benign/);
+  const broken = result('broken', 'UNKNOWN', { error: true, reasons: ['GitHub request failed'] });
+  assert.match(table([broken], { color: false, unicode: false }, false), /Next {2}releasedrift --all/);
+  assert.doesNotMatch(table([broken], { color: false, unicode: false }, true), /releasedrift --all/);
+});

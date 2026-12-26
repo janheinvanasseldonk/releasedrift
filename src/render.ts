@@ -188,10 +188,15 @@ export function table(results: Result[], style: Style, all = false, context: Con
     lines.push(paint('Next', 'dim') + command(text) + (text.length + 4 + why.length + 3 < width ? paint(`   ${why}`, 'dim') : ''));
   };
   if (flagged.length) {
-    const what = flagged.some(result => result.verdict === 'MISMATCH') && !flagged.some(result => result.verdict === 'DRIFTED') ? 'disagrees with a pinned hash' : 'changed after publishing';
-    const verdict = `${icon('DRIFTED')} ${flagged.length === 1 ? '1 release' : `${flagged.length} releases`} ${what}.`;
-    const aside = ' Often benign; review before acting.';
-    lines.push(paint(verdict, 'red', 'bold') + (verdict.length + aside.length < width ? paint(aside, 'dim') : ''));
+    const deleted = flagged.filter(result => result.signals.some(signal => signal.kind === 'release-deleted'));
+    const rest = flagged.filter(result => !deleted.includes(result));
+    if (deleted.length) lines.push(paint(fit(`${icon('DRIFTED')} ${deleted.length === 1 ? '1 release was' : `${deleted.length} releases were`} deleted since your snapshot.`, width - 1), 'red', 'bold'));
+    if (rest.length) {
+      const what = rest.some(result => result.verdict === 'MISMATCH') && !rest.some(result => result.verdict === 'DRIFTED') ? 'disagrees with a pinned hash' : 'changed after publishing';
+      const verdict = `${icon('DRIFTED')} ${rest.length === 1 ? '1 release' : `${rest.length} releases`} ${what}.`;
+      const aside = ' Often benign; review before acting.';
+      lines.push(paint(verdict, 'red', 'bold') + (verdict.length + aside.length < width ? paint(aside, 'dim') : ''));
+    }
     next(`releasedrift --explain ${flagged[0].tool.name}`, 'see each changed asset');
   } else if (changed.length) {
     const verdict = `${icon('CHANGED')} ${changed.length === 1 ? '1 release' : `${changed.length} releases`} changed, but not the files you installed.`;
@@ -199,7 +204,7 @@ export function table(results: Result[], style: Style, all = false, context: Con
     next(`releasedrift --explain ${changed[0].tool.name}`, 'see what changed');
   } else if (results.some(result => result.error)) {
     lines.push(paint(`${icon('UNKNOWN')} Some releases could not be checked; the run is incomplete.`, 'yellow', 'bold'));
-    next('releasedrift --all', 'see which ones and why');
+    if (!all) next('releasedrift --all', 'see which ones and why');
   } else if (context.snapshot && results.some(result => result.snapshot === 'missing')) {
     // Saying "All clear" here would hide that new versions are not covered.
     const covered = results.filter(result => result.snapshot === 'covered').length;

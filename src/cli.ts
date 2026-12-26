@@ -51,11 +51,11 @@ Exit codes: 0 no detected drift, 1 DRIFTED or MISMATCH, 2 error or incomplete ch
 
 interface Options { command: 'check' | 'snapshot' | 'watch'; map?: string; explain?: string; grace: number; recent: number; strict: boolean; all: boolean; mapOnly: boolean; ledger?: string; only?: string[]; interval: number; json: boolean }
 
-function duration(value: string): number {
+function duration(value: string, allowZero = false): number {
   const match = /^(\d+)(s|m|h|d)$/.exec(value);
   if (!match) throw new Error(`Invalid duration ${value}; use 30s, 10m, 1h or 1d`);
   const seconds = Number(match[1]) * ({ s: 1, m: 60, h: 3600, d: 86400 } as const)[match[2] as 's' | 'm' | 'h' | 'd'];
-  if (!Number.isSafeInteger(seconds) || seconds < 1) throw new Error(`Invalid duration ${value}`);
+  if (!Number.isSafeInteger(seconds) || seconds < (allowZero ? 0 : 1)) throw new Error(`Invalid duration ${value}`);
   return seconds * 1000;
 }
 
@@ -92,7 +92,7 @@ function parseArgs(args: string[]): Options | 'version' | undefined {
       if (arg === '--ledger') ledger = resolve(value);
       if (arg === '--only') only = [...(only ?? []), ...value.split(',').map(name => name.trim()).filter(Boolean)];
       if (arg === '--explain') explain = value;
-      if (arg === '--grace') grace = duration(value);
+      if (arg === '--grace') grace = duration(value, true);
       if (arg === '--interval') interval = duration(value);
       if (arg === '--recent') recent = duration(value);
       continue;
@@ -100,7 +100,7 @@ function parseArgs(args: string[]): Options | 'version' | undefined {
     if (!arg.startsWith('-') && !commandSeen && ['check', 'snapshot', 'watch'].includes(arg)) {
       command = arg as Options['command']; commandSeen = true; continue;
     }
-    throw new Error(`Unknown argument ${arg}`);
+    throw new Error(arg === 'help' ? 'Unknown argument help; use --help' : `Unknown argument ${arg}`);
   }
   if (explain && command !== 'check') throw new Error('--explain is available with check only');
   if (only && command !== 'snapshot') throw new Error('--only is available with snapshot only');
@@ -195,7 +195,7 @@ async function firstRun(options: Options, live: Result[]): Promise<void> {
   const style = detectStyle(process.stdout);
   const prompt = createInterface({ input: process.stdin, output: process.stdout });
   try {
-    const ask = `\n${ansi(style, 36, 39)('?')} ${ansi(style, 1, 22)(`Save these ${releases} releases as your baseline?`)} ${ansi(style, 2, 22)('(y/N)')} `;
+    const ask = `\n${ansi(style, 36, 39)('?')} ${ansi(style, 1, 22)(`Save ${releases === 1 ? 'this release' : `these ${releases} releases`} as your baseline?`)} ${ansi(style, 2, 22)('(y/N)')} `;
     const answer = await prompt.question(ask);
     if (/^y(es)?$/i.test(answer.trim())) {
       const count = await writeSnapshot(live, ledgerPath);

@@ -163,3 +163,16 @@ test('a new version that is not in the snapshot is not called all clear', async 
   assert.match(check.stdout, /Next {2}releasedrift snapshot/);
   assert.equal(JSON.parse(run(['check', '--json']).stdout)[0].snapshot, 'missing');
 });
+
+test('help is suggested, and a zero grace window is accepted', () => {
+  const cli = resolve('dist/cli.js');
+  const help = spawnSync(process.execPath, [cli, 'help'], { encoding: 'utf8' });
+  assert.equal(help.status, 2);
+  assert.match(help.stderr, /Unknown argument help; use --help/);
+  const zero = spawnSync(process.execPath, [cli, '--grace', '0s', '--help'], { encoding: 'utf8' });
+  assert.equal(zero.status, 0, zero.stderr);
+  assert.match(zero.stdout, /--grace DURATION/);
+  const interval = spawnSync(process.execPath, [cli, '--interval', '0s', '--help'], { encoding: 'utf8' });
+  assert.equal(interval.status, 2);
+  assert.match(interval.stderr, /Invalid duration 0s/);
+});
