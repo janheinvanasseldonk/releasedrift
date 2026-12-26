@@ -9,6 +9,8 @@ test('colour follows the terminal and NO_COLOR', () => {
   assert.equal(detectStyle({ isTTY: true, columns: 80 }, {}).color, true);
   assert.equal(detectStyle({ isTTY: true, columns: 80 }, { NO_COLOR: '' }).color, false);
   assert.equal(detectStyle({ isTTY: false }, { FORCE_COLOR: '1' }).color, true);
+  assert.equal(detectStyle({ isTTY: true, columns: 0 }, {}).width, undefined);
+  assert.equal(detectStyle({ isTTY: true, columns: 80 }, {}).width, 80);
 });
 
 test('table shows a header, flagged releases first, groups and a next step', () => {

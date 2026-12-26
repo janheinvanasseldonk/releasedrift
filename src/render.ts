@@ -6,7 +6,7 @@ export interface Style { color: boolean; unicode: boolean; width?: number }
 export function detectStyle(stream: NodeJS.WriteStream, env: NodeJS.ProcessEnv = process.env): Style {
   const forced = env.FORCE_COLOR !== undefined && env.FORCE_COLOR !== '0';
   const color = forced || (!!stream.isTTY && env.NO_COLOR === undefined && env.TERM !== 'dumb');
-  return { color, unicode: env.TERM !== 'dumb' && process.platform !== 'win32' || !!env.WT_SESSION, width: stream.isTTY ? stream.columns : undefined };
+  return { color, unicode: env.TERM !== 'dumb' && process.platform !== 'win32' || !!env.WT_SESSION, width: stream.isTTY ? stream.columns || undefined : undefined };
 }
 
 const codes = { bold: [1, 22], dim: [2, 22], red: [31, 39], green: [32, 39], yellow: [33, 39], cyan: [36, 39] } as const;
