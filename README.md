@@ -15,7 +15,7 @@ The first run finds tools installed with Homebrew, Go, Cargo, pipx and Scoop, ch
 | Verdict | Meaning |
 | --- | --- |
 | `DRIFTED` | An asset changed since your local snapshot, a release in your snapshot was deleted, or an asset was uploaded or updated more than 10 minutes after publication within the last 30 days. Only changes to files you could have installed count; see [What counts as yours](#what-counts-as-yours). Each signal and the overall verdict carry a confidence level. |
-| `MISMATCH` | A Homebrew SHA-256 for the same `releases/download` asset URL differs from GitHub's current asset digest. Source archives are never used for this comparison. |
+| `MISMATCH` | A Homebrew or Scoop SHA-256 for the same `releases/download` asset URL differs from GitHub's current asset digest. Source archives are never used for this comparison. |
 | `CHANGED` | Release files changed, but not ones you installed: the tool was built from source, only files for another OS or CPU changed, or new files were added next to the existing ones. It is a warning and does not change the exit code; `--strict` counts it as `DRIFTED`. |
 | `UNPROTECTED` | GitHub reports that the release is mutable. No release attestation was verified by this tool. |
 | `OK` | GitHub reports that the release is immutable and the available timestamps show no recent drift. This does not verify its attestation or the bytes installed on your machine. |
@@ -42,6 +42,8 @@ Commit a map of the release binaries your build downloads and a snapshot of them
 gh: cli/cli@v2.108.0
 ripgrep: BurntSushi/ripgrep@15.1.0
 ```
+
+Despite the `.yml` name, the map is not YAML: each line is `name: owner/repo@tag`, and quoted values and lists are rejected.
 
 ```sh
 npx releasedrift@0.1.12 snapshot --map-only --map .github/releasedrift/map.yml --ledger .github/releasedrift/ledger.json
@@ -178,6 +180,8 @@ The default output starts with a header (version, tools, releases checked and sn
 ovhcloud-cli: ovh/ovhcloud-cli@v0.15.0
 mytool: owner/repo@1.2.3
 ```
+
+Despite the `.yml` name, the map is not YAML: quoted values and lists are rejected.
 
 The map uses the simple `name: owner/repo@version` format shown above. The version in a manual map is the exact GitHub tag. For automatically discovered tools, `releasedrift` tries up to four tags in order and uses the first release it finds: the tag in a Homebrew release or archive URL when the installed version matches the current definition; the same URL pattern with the installed version (for example `openssl-3.6.1` or `release-2.1.12-stable`); the version with a `v` prefix; and the version without one. Homebrew revision suffixes such as `_1` are dropped. Each try is one `GET /repos/{owner}/{repo}/releases/tags/{tag}` request. If GitHub redirects it because the repository was renamed or moved, the check reports the new name and does not follow the redirect. `--explain` shows which tags were tried. Tags that return 404 are remembered in the cache for six hours, except tags in your snapshot, which are asked first and always asked again so a deleted release is noticed. If the project uses another tag convention, set the exact tag in the manual map. Full YAML features are not supported.
 

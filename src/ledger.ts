@@ -26,7 +26,26 @@ function normalize(ledger: Ledger): Ledger {
 export async function readLedger(path = defaultLedgerPath()): Promise<Ledger | undefined> {
   try {
     const data = JSON.parse(await readFile(path, 'utf8'));
-    if (data.version !== 1 || typeof data.releases !== 'object' || !data.releases) throw new Error('Unsupported ledger format');
+    if (!data || typeof data !== 'object' || Array.isArray(data) || data.version !== 1) {
+      throw new Error('Unsupported ledger format');
+    }
+    if (!data.releases || typeof data.releases !== 'object' || Array.isArray(data.releases)) {
+      throw new Error('releases must be an object');
+    }
+    for (const [key, release] of Object.entries(data.releases)) {
+      if (!release || typeof release !== 'object' || Array.isArray(release)) {
+        throw new Error(`release "${key}" must be an object`);
+      }
+      const assets = (release as Record<string, unknown>).assets;
+      if (!Array.isArray(assets)) {
+        throw new Error(`release "${key}" assets must be an array`);
+      }
+      for (const asset of assets) {
+        if (!asset || typeof asset !== 'object' || Array.isArray(asset) || typeof (asset as Record<string, unknown>).name !== 'string') {
+          throw new Error(`release "${key}" contains an invalid asset entry`);
+        }
+      }
+    }
     return normalize(data);
   } catch (error: any) {
     if (error?.code === 'ENOENT') return undefined;
@@ -121,7 +140,7 @@ export function compareLedger(results: Result[], ledger?: Ledger, strict = false
     });
     const all = [...signals, ...result.signals];
     const reasons = [...signals.map(signal => signal.detail), ...result.reasons];
-    if (signals.some(signal => !signal.informational)) return { ...result, snapshot: 'covered', verdict: 'DRIFTED', confidence: 'high', signals: all, reasons, checked };
+    if (signals.some(signal => !signal.informational)) return { ...result, snapshot: 'covered', verdict: result.verdict === 'MISMATCH' ? 'MISMATCH' : 'DRIFTED', confidence: 'high', signals: all, reasons, checked };
     if (result.verdict === 'DRIFTED' || result.verdict === 'MISMATCH' || !signals.some(signal => signal.scope === 'added-file')) return { ...result, snapshot: 'covered', signals: all, reasons, checked };
     return { ...result, snapshot: 'covered', verdict: 'CHANGED', confidence: undefined, signals: all, reasons: ['New files were added to the release since the snapshot; the files that were already there did not change', ...reasons], checked };
   });

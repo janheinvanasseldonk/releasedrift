@@ -51,11 +51,11 @@ Exit codes: 0 no detected drift, 1 DRIFTED or MISMATCH, 2 error or incomplete ch
 
 interface Options { command: 'check' | 'snapshot' | 'watch'; map?: string; explain?: string; grace: number; recent: number; strict: boolean; all: boolean; mapOnly: boolean; ledger?: string; only?: string[]; interval: number; json: boolean }
 
-function duration(value: string): number {
+function duration(value: string, allowZero = false): number {
   const match = /^(\d+)(s|m|h|d)$/.exec(value);
   if (!match) throw new Error(`Invalid duration ${value}; use 30s, 10m, 1h or 1d`);
   const seconds = Number(match[1]) * ({ s: 1, m: 60, h: 3600, d: 86400 } as const)[match[2] as 's' | 'm' | 'h' | 'd'];
-  if (!Number.isSafeInteger(seconds) || seconds < 1) throw new Error(`Invalid duration ${value}`);
+  if (!Number.isSafeInteger(seconds) || seconds < (allowZero ? 0 : 1)) throw new Error(`Invalid duration ${value}`);
   return seconds * 1000;
 }
 
@@ -92,7 +92,7 @@ function parseArgs(args: string[]): Options | 'version' | undefined {
       if (arg === '--ledger') ledger = resolve(value);
       if (arg === '--only') only = [...(only ?? []), ...value.split(',').map(name => name.trim()).filter(Boolean)];
       if (arg === '--explain') explain = value;
-      if (arg === '--grace') grace = duration(value);
+      if (arg === '--grace') grace = duration(value, true);
       if (arg === '--interval') interval = duration(value);
       if (arg === '--recent') recent = duration(value);
       continue;
@@ -100,14 +100,14 @@ function parseArgs(args: string[]): Options | 'version' | undefined {
     if (!arg.startsWith('-') && !commandSeen && ['check', 'snapshot', 'watch'].includes(arg)) {
       command = arg as Options['command']; commandSeen = true; continue;
     }
-    throw new Error(`Unknown argument ${arg}`);
+    throw new Error(arg === 'help' ? 'Unknown argument help; use --help' : `Unknown argument ${arg}`);
   }
   if (explain && command !== 'check') throw new Error('--explain is available with check only');
   if (only && command !== 'snapshot') throw new Error('--only is available with snapshot only');
   return { command, map, explain, grace, recent, strict, all, mapOnly, ledger, only, interval, json };
 }
 
-async function discover(map?: string, mapOnly = false): Promise<InstalledTool[]> {
+async function discover(map?: string, mapOnly = false): Promise<{ tools: InstalledTool[]; notes: string[] }> {
   const output: InstalledTool[] = [];
   const errors: string[] = [];
   for (const finder of mapOnly ? [] : [homebrew, goBinaries, cargo, pipx, scoop]) {
@@ -121,16 +121,17 @@ async function discover(map?: string, mapOnly = false): Promise<InstalledTool[]>
   const overrides = await manualMap(file, map === undefined);
   if (mapOnly && !overrides.length) throw new Error('--map-only needs a map: pass --map FILE or add ./releasedrift.yml');
   const manualNames = new Set(overrides.map(tool => tool.name));
-  const replaced = output.filter(tool => manualNames.has(tool.name));
-  if (replaced.length) {
-    const label = shown(file);
-    for (const tool of replaced) {
-      process.stderr.write(`${label} overrides ${tool.evidence.discoverer}'s ${tool.name}\n`);
-    }
+  const seen = new Set<string>();
+  const notes: string[] = [];
+  const label = shown(file);
+  for (const tool of output) {
+    if (!manualNames.has(tool.name) || seen.has(tool.name)) continue;
+    seen.add(tool.name);
+    notes.push(`${label} overrides ${tool.evidence.discoverer}'s ${tool.name}\n`);
   }
   const tools = [...output.filter(tool => !manualNames.has(tool.name)), ...overrides];
   if (errors.length) process.stderr.write(errors.map(message => `Discovery: ${message}\n`).join(''));
-  return tools.sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version));
+  return { tools: tools.sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version)), notes };
 }
 
 interface Run { results: Result[]; live: Result[]; baseline: boolean; snapshot?: string | null; saved?: number; rateLimitedUntil?: number }
@@ -138,6 +139,7 @@ interface Run { results: Result[]; live: Result[]; baseline: boolean; snapshot?:
 async function runOnce(options: Options): Promise<Run> {
   const status = progress(process.stderr, detectStyle(process.stderr));
   let live: Result[];
+  let overrideNotes: string[] = [];
   let rateLimitedUntil: number | undefined;
   const ledgerPath = options.ledger ?? defaultLedgerPath();
   const ledger = options.command === 'snapshot' ? undefined : await readLedger(ledgerPath);
@@ -146,7 +148,8 @@ async function runOnce(options: Options): Promise<Run> {
   if (options.ledger && options.command !== 'snapshot' && !ledger) throw new Error(`snapshot file ${shown(ledgerPath)} not found. Create it with: releasedrift snapshot --ledger ${shown(ledgerPath)}`);
   try {
     status.update('Reading local inventory');
-    const discovered = await discover(options.map, options.mapOnly);
+    const { tools: discovered, notes } = await discover(options.map, options.mapOnly);
+    overrideNotes = notes;
     const tools = options.explain ? discovered.filter(tool => tool.name === options.explain) : discovered;
     if (options.explain && !tools.length) throw new Error(`Tool ${options.explain} was not found in local inventory`);
     const token = await authToken();
@@ -159,7 +162,10 @@ async function runOnce(options: Options): Promise<Run> {
     live = await audit(tools, client, options.grace / 60_000, { strict: options.strict, recentMs: options.recent, snapshotted: new Set(Object.keys(ledger?.releases ?? {})) }, done => status.update(`Checking GitHub releases ${done}/${mapped}`));
     await client.saveCache();
     rateLimitedUntil = client.rateLimitedUntil;
-  } finally { status.done(); }
+  } finally {
+    status.done();
+    for (const note of overrideNotes) process.stderr.write(note);
+  }
   if (options.command === 'snapshot') {
     const picked = options.only ? live.filter(result => options.only!.includes(result.tool.name)) : live;
     const missing = (options.only ?? []).filter(name => !live.some(result => result.tool.name === name));
@@ -202,7 +208,7 @@ async function firstRun(options: Options, live: Result[]): Promise<void> {
   const style = detectStyle(process.stdout);
   const prompt = createInterface({ input: process.stdin, output: process.stdout });
   try {
-    const ask = `\n${ansi(style, 36, 39)('?')} ${ansi(style, 1, 22)(`Save these ${releases} releases as your baseline?`)} ${ansi(style, 2, 22)('(y/N)')} `;
+    const ask = `\n${ansi(style, 36, 39)('?')} ${ansi(style, 1, 22)(`Save ${releases === 1 ? 'this release' : `these ${releases} releases`} as your baseline?`)} ${ansi(style, 2, 22)('(y/N)')} `;
     const answer = await prompt.question(ask);
     if (/^y(es)?$/i.test(answer.trim())) {
       const count = await writeSnapshot(live, ledgerPath);

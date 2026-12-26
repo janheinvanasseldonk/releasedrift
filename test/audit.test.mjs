@@ -333,3 +333,13 @@ test('snapshot keys ignore upper and lower case in owner and repo', async () => 
   const [result] = compareLedger([{ tool, tag: 'v1.0', verdict: 'OK', reasons: [], checked: [], unchecked: [], signals: [], release: { tag_name: 'v1.0', assets: [{ ...asset, id: 2 }] } }], ledger);
   assert.equal(result.verdict, 'DRIFTED');
 });
+
+test('a snapshot change does not downgrade a hash mismatch', () => {
+  const asset = { name: 'cli.zip', id: 2, digest: 'sha256:' + '2'.repeat(64), created_at: '2026-10-01T10:00:00Z', updated_at: '2026-10-01T10:00:00Z' };
+  const ledger = { version: 1, releases: { 'acme/tool@v1.2.3': { captured_at: '2026-10-02T00:00:00Z', assets: [{ ...asset, id: 1, digest: 'sha256:' + '1'.repeat(64) }] } } };
+  const detail = 'cli.zip: Homebrew pinned SHA-256 differs from current GitHub digest';
+  const live = [{ tool: { ...tool, version: 'v1.2.3' }, tag: 'v1.2.3', verdict: 'MISMATCH', reasons: [detail], checked: [], unchecked: [], signals: [{ kind: 'homebrew-mismatch', asset: 'cli.zip', detail, confidence: 'high' }], release: { tag_name: 'v1.2.3', assets: [asset] } }];
+  const [result] = compareLedger(live, ledger);
+  assert.equal(result.verdict, 'MISMATCH');
+  assert.deepEqual(result.signals.map(signal => signal.kind), ['snapshot-change', 'homebrew-mismatch']);
+});

@@ -44,8 +44,12 @@ export class GitHubClient {
       if (!this.cachePath) return { version: 1, entries: {} };
       try {
         const data = JSON.parse(await readFile(this.cachePath, 'utf8'));
-        if (data.version === 1 && data.entries && typeof data.entries === 'object') return data;
-      } catch (error: any) { if (error?.code !== 'ENOENT') throw new Error(`Could not read GitHub cache: ${error.message}`); }
+        if (data && typeof data === 'object' && !Array.isArray(data) && data.version === 1 && data.entries && typeof data.entries === 'object' && !Array.isArray(data.entries)) {
+          return data;
+        }
+      } catch {
+        // Cache is disposable; ignore unreadable or corrupt files and rebuild.
+      }
       return { version: 1, entries: {} };
     })();
     return this.cache;
