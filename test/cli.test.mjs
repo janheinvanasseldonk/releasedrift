@@ -233,10 +233,10 @@ test('warns once per tool when a local releasedrift.yml overrides a discovered t
   await writeFile(join(current, 'manifest.json'), JSON.stringify({
     version: '1.2.3', url: 'https://github.com/acme/tool/releases/download/v1.2.3/tool.tar.gz', hash: 'a'.repeat(64)
   }));
-  // Add a second discovered version of the same tool via cargo-like? Or verify the scoop entry matches once.
+  // Cargo finds a tool with the same name, so the note could print twice.
   const cargoHome = join(home, 'cargo');
   await mkdir(cargoHome, { recursive: true });
-  await writeFile(join(cargoHome, '.crates.toml'), '[v1]\n"scoop-tool 1.0.0 (registry+https://github.com/rust-lang/crates.io-index)" = ["scoop-tool"]\n');
+  await writeFile(join(cargoHome, '.crates2.json'), JSON.stringify({ installs: { 'scoop-tool 1.0.0 (registry+https://github.com/rust-lang/crates.io-index)': { bins: ['scoop-tool'] } } }));
   await writeFile(join(home, 'releasedrift.yml'), 'scoop-tool: acme/tool@v1.2.3\n');
   const env = { ...process.env, RELEASEDRIFT_HOME: join(home, 'state'), SCOOP: scoop, CARGO_HOME: cargoHome, GOBIN: join(home, 'go', 'bin'), PATH: join(home, 'empty'), GITHUB_TOKEN: '', CI: 'true' };
   const result = spawnSync(process.execPath, ['--import', mock, resolve('dist/cli.js'), 'check', '--json'], { cwd: home, env, encoding: 'utf8' });
