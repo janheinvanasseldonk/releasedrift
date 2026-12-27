@@ -67,6 +67,7 @@ export async function writeSnapshot(results: Result[], path = defaultLedgerPath(
     };
     count++;
   }
+  if (!count) return 0;
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   const temporary = `${path}.${process.pid}.tmp`;
   await writeFile(temporary, JSON.stringify(ledger, null, 2) + '\n', { mode: 0o600 });

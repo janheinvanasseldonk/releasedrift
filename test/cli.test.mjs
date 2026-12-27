@@ -247,3 +247,33 @@ test('warns once per tool when a local releasedrift.yml overrides a discovered t
   assert.equal(parsed.length, 1);
   assert.equal(parsed[0].tool.name, 'scoop-tool');
 });
+
+test('rate-limited snapshots skip empty writes and report partial coverage', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'releasedrift-limited-'));
+  const scoop = join(home, 'scoop');
+  const state = join(home, 'state');
+  const ledger = join(state, 'ledger.json');
+  const env = { ...process.env, RELEASEDRIFT_HOME: state, SCOOP: scoop, CARGO_HOME: join(home, 'cargo'), GOBIN: join(home, 'go', 'bin'), PATH: join(home, 'empty'), GITHUB_TOKEN: 'fixture', CI: 'true' };
+  const run = (command, extra = {}) => spawnSync(process.execPath, ['--import', mock, resolve('dist/cli.js'), command], { cwd: home, env: { ...env, ...extra }, encoding: 'utf8' });
+  for (const version of ['1.2.3', '2.0.0']) {
+    const current = join(scoop, 'apps', 'tool-' + version, 'current');
+    await mkdir(current, { recursive: true });
+    await writeFile(join(current, 'manifest.json'), JSON.stringify({
+      version, url: 'https://github.com/acme/tool/releases/download/v' + version + '/tool.tar.gz', hash: 'a'.repeat(64)
+    }));
+  }
+
+  const blocked = run('snapshot', { MOCK_RATE_LIMIT: '1' });
+  assert.equal(blocked.status, 2, blocked.stderr);
+  await assert.rejects(readFile(ledger), { code: 'ENOENT' });
+  assert.doesNotMatch(blocked.stdout, /Saved 0/);
+
+  await mkdir(state, { recursive: true });
+  await writeFile(ledger, JSON.stringify({ version: 1, releases: {} }));
+  assert.match(run('check', { MOCK_LIMIT_TAG: 'v2.0.0' }).stderr, /No snapshot yet/);
+
+  const partial = run('snapshot', { MOCK_LIMIT_TAG: 'v2.0.0' });
+  assert.equal(partial.status, 2, partial.stderr);
+  assert.match(partial.stderr, /Saved 1 of 2.*snapshot.*2030-01-01T00:00:00/);
+  assert.deepEqual(Object.keys(JSON.parse(await readFile(ledger, 'utf8')).releases), ['acme/tool@v1.2.3']);
+});
