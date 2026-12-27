@@ -10,7 +10,7 @@ import { scoop } from './discoverers/scoop.js';
 import { manualMap } from './discoverers/manual.js';
 import { authToken, defaultCachePath, GitHubClient } from './github.js';
 import { audit, DEFAULT_RECENT_MS } from './audit.js';
-import { compareLedger, defaultLedgerPath, readLedger, writeSnapshot } from './ledger.js';
+import { compareLedger, defaultLedgerPath, readLedger, savable, writeSnapshot } from './ledger.js';
 import { applyScope } from './scope.js';
 import type { InstalledTool, Result } from './types.js';
 import { type Style, detectStyle, explainView, progress, table } from './render.js';
@@ -137,6 +137,7 @@ async function runOnce(options: Options): Promise<Run> {
   // A --ledger that points nowhere (a typo, or a file that never got
   // committed) would otherwise look like a clean run.
   if (options.ledger && options.command !== 'snapshot' && !ledger) throw new Error(`snapshot file ${shown(ledgerPath)} not found. Create it with: releasedrift snapshot --ledger ${shown(ledgerPath)}`);
+  if (options.ledger && ledger && !Object.keys(ledger.releases).length) throw new Error(`snapshot file ${shown(ledgerPath)} has no releases in it. Save them with: releasedrift snapshot --ledger ${shown(ledgerPath)}`);
   try {
     status.update('Reading local inventory');
     const discovered = await discover(options.map, options.mapOnly);
@@ -157,6 +158,10 @@ async function runOnce(options: Options): Promise<Run> {
     const picked = options.only ? live.filter(result => options.only!.includes(result.tool.name)) : live;
     const missing = (options.only ?? []).filter(name => !live.some(result => result.tool.name === name));
     if (missing.length) throw new Error(`--only: ${missing.join(', ')} not found in local inventory`);
+    // Map entries and --only name a release on purpose. Saving without one of
+    // them would leave a baseline that never covers it.
+    const unsaved = picked.filter(result => !savable(result) && (result.tool.evidence.discoverer === 'manual' || options.only && !picked.some(other => other.tool.name === result.tool.name && savable(other))));
+    if (unsaved.length) throw new Error(`snapshot not saved:\n${unsaved.map(result => `  ${result.tool.name}: ${result.reasons[0]}`).join('\n')}`);
     const count = await writeSnapshot(picked, ledgerPath);
     return { results: live, live, baseline: true, saved: count, rateLimitedUntil };
   }
