@@ -142,11 +142,14 @@ async function runOnce(options: Options): Promise<Run> {
   let overrideNotes: string[] = [];
   let rateLimitedUntil: number | undefined;
   const ledgerPath = options.ledger ?? defaultLedgerPath();
-  const ledger = options.command === 'snapshot' ? undefined : await readLedger(ledgerPath);
+  let ledger = options.command === 'snapshot' ? undefined : await readLedger(ledgerPath);
   // A --ledger that points nowhere (a typo, or a file that never got
   // committed) would otherwise look like a clean run.
   if (options.ledger && options.command !== 'snapshot' && !ledger) throw new Error(`snapshot file ${shown(ledgerPath)} not found. Create it with: releasedrift snapshot --ledger ${shown(ledgerPath)}`);
-  if (options.ledger && ledger && !Object.keys(ledger.releases).length) throw new Error(`snapshot file ${shown(ledgerPath)} has no releases in it. Save them with: releasedrift snapshot --ledger ${shown(ledgerPath)}`);
+  if (ledger && !Object.keys(ledger.releases).length) {
+    if (options.ledger) throw new Error(`snapshot file ${shown(ledgerPath)} has no releases in it. Save them with: releasedrift snapshot --ledger ${shown(ledgerPath)}`);
+    ledger = undefined;
+  }
   try {
     status.update('Reading local inventory');
     const { tools: discovered, notes } = await discover(options.map, options.mapOnly);
@@ -176,7 +179,14 @@ async function runOnce(options: Options): Promise<Run> {
     const unsaved = picked.filter(result => !savable(result) && (result.tool.evidence.discoverer === 'manual' || options.only && !picked.some(other => other.tool.name === result.tool.name && savable(other))));
     if (unsaved.length) throw new Error(`snapshot not saved:\n${unsaved.map(result => `  ${result.tool.name}: ${result.reasons[0]}`).join('\n')}`);
     const count = await writeSnapshot(picked, ledgerPath);
-    return { results: live, live, baseline: true, saved: count, rateLimitedUntil };
+    const total = picked.filter(result => result.tool.source).length;
+    if (rateLimitedUntil && count < total) {
+      const reset = new Date(rateLimitedUntil);
+      const retry = Number.isFinite(reset.getTime()) ? `after ${reset.toISOString()}` : 'when the rate limit resets';
+      process.stderr.write(`Saved ${count} of ${total} release snapshots. Run "releasedrift snapshot" again ${retry}.\n`);
+      return { results: live, live, baseline: count > 0, rateLimitedUntil };
+    }
+    return { results: live, live, baseline: count > 0, saved: count, rateLimitedUntil };
   }
   const taken = ledger ? Object.values(ledger.releases).map(release => release.captured_at).sort().pop() ?? null : null;
   return { results: applyScope(compareLedger(live, ledger, options.strict), options.strict), live, baseline: !!ledger, snapshot: taken, rateLimitedUntil };
@@ -242,7 +252,8 @@ async function main(): Promise<void> {
   do {
     const { results, live, baseline, snapshot, saved: count, rateLimitedUntil } = await runOnce(options);
     process.stdout.write(options.json ? JSON.stringify(results.map(({ release, ...result }) => result), null, 2) + '\n' : options.explain ? explainView(results, detectStyle(process.stdout)) : table(results, detectStyle(process.stdout), options.all, { version: version(), snapshot: options.command === 'snapshot' ? undefined : snapshot ?? null }));
-    if (count !== undefined && !options.json) process.stdout.write('\n' + saved(count, options.ledger ?? defaultLedgerPath(), detectStyle(process.stdout)));
+    if (count === 0 && !options.json) process.stderr.write('No releases to save. Snapshot file left unchanged.\n');
+    if (count && !options.json) process.stdout.write('\n' + saved(count, options.ledger ?? defaultLedgerPath(), detectStyle(process.stdout)));
     if (options.command === 'check' && !baseline && !options.json && !options.explain) await firstRun(options, live);
     if (options.command === 'check' && baseline && !options.json && !options.explain) await addNew(options, results);
     const critical = results.some(result => result.verdict === 'DRIFTED' || result.verdict === 'MISMATCH');
