@@ -115,6 +115,13 @@ export function describe(change: AssetChange): string {
   return `${change.asset}: ${parts.join('; ')}`;
 }
 
+/**
+ * Whether files in this release were replaced, removed or added since the
+ * snapshot. Saving over such an entry would throw away the evidence. A label
+ * edit on the same upload is not worth keeping an old entry for.
+ */
+export const changedSince = (result: Result) => result.signals.some(({ change }) => change && (change.type !== 'modified' || change.before?.id == null));
+
 const lateNotes = {
   'in-snapshot': 'already in the snapshot',
   'metadata-only': 'only metadata changed since the snapshot',

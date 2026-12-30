@@ -277,3 +277,40 @@ test('rate-limited snapshots skip empty writes and report partial coverage', asy
   assert.match(partial.stderr, /Saved 1 of 2.*snapshot.*2030-01-01T00:00:00/);
   assert.deepEqual(Object.keys(JSON.parse(await readFile(ledger, 'utf8')).releases), ['acme/tool@v1.2.3']);
 });
+
+test('snapshot keeps the old entry of a changed release until --only accepts it', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'releasedrift-keep-'));
+  const map = join(home, 'map.yml');
+  const path = join(home, 'state', 'ledger.json');
+  const cli = resolve('dist/cli.js');
+  const env = { ...process.env, RELEASEDRIFT_HOME: join(home, 'state'), GITHUB_TOKEN: 'fixture', CI: 'true' };
+  const run = (args, digest) => spawnSync(process.execPath, ['--import', mock, cli, ...args, '--map-only', '--map', map], { env: { ...env, MOCK_DIGEST: digest.repeat(64) }, encoding: 'utf8' });
+  const releases = async () => JSON.parse(await readFile(path, 'utf8')).releases;
+  await writeFile(map, 'tool: acme/tool@v1.2.3\n');
+  assert.equal(run(['snapshot'], 'a').status, 0);
+  const old = (await releases())['acme/tool@v1.2.3'];
+
+  // Nothing but the changed release: the file stays as it was.
+  const alone = run(['snapshot'], 'b');
+  assert.equal(alone.status, 1, alone.stderr);
+  assert.match(alone.stdout, /1 asset replaced since snapshot/);
+  assert.match(alone.stderr, /Kept the old snapshot of 1 tool whose release files changed: tool\n.*snapshot --only TOOL/);
+  assert.doesNotMatch(alone.stdout + alone.stderr, /Saved|No releases to save/);
+  assert.deepEqual((await releases())['acme/tool@v1.2.3'], old);
+
+  // A new version is added next to it, and check still reports the change.
+  await writeFile(map, 'tool: acme/tool@v1.2.3\nnewer: acme/tool@v2.0.0\n');
+  const mixed = run(['snapshot', '--json'], 'b');
+  assert.equal(mixed.status, 1, mixed.stderr);
+  assert.deepEqual(JSON.parse(mixed.stdout).map(result => [result.tool.name, result.verdict]), [['newer', 'UNPROTECTED'], ['tool', 'DRIFTED']]);
+  assert.deepEqual((await releases())['acme/tool@v1.2.3'], old);
+  assert.equal((await releases())['acme/tool@v2.0.0'].assets[0].digest, `sha256:${'b'.repeat(64)}`);
+  assert.equal(run(['check'], 'b').status, 1);
+
+  const accepted = run(['snapshot', '--only', 'tool'], 'b');
+  assert.equal(accepted.status, 0, accepted.stderr);
+  assert.doesNotMatch(accepted.stderr, /Kept/);
+  assert.equal(run(['check'], 'b').status, 0);
+  // With nothing changed, a plain snapshot works as before.
+  assert.equal(run(['snapshot'], 'b').status, 0);
+});
