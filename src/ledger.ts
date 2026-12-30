@@ -2,7 +2,7 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import type { Asset, AssetChange, AssetState, Result, Signal } from './types.js';
-import { tagCandidates } from './audit.js';
+import { tagCandidates, withoutDrift } from './audit.js';
 
 export interface LedgerAsset { name: string; id?: number; digest?: string | null; created_at?: string | null; updated_at?: string | null }
 export interface LedgerRelease { captured_at: string; assets: LedgerAsset[] }
@@ -115,8 +115,43 @@ export function describe(change: AssetChange): string {
   return `${change.asset}: ${parts.join('; ')}`;
 }
 
+const lateNotes = {
+  'in-snapshot': 'already in the snapshot',
+  'metadata-only': 'only metadata changed since the snapshot',
+  'added-file': 'new since the snapshot'
+};
+
+/**
+ * A late upload is a guess that a file was swapped. For a release in the
+ * snapshot the comparison answers that, so only files it says were replaced
+ * keep their late-upload signal.
+ */
+function settleLate(result: Result, saved: LedgerAsset[], differences: AssetChange[]): Result {
+  const before = new Map(saved.map(asset => [asset.name, asset]));
+  const changed = new Map(differences.map(change => [change.asset, change.type]));
+  const settled = new Map<string, string>();
+  const signals = result.signals.map(signal => {
+    if (signal.kind !== 'late-update' || signal.informational || !signal.asset) return signal;
+    const type = changed.get(signal.asset);
+    if (type === 'replaced') return signal;
+    const old = before.get(signal.asset);
+    // Without an ID and time in the snapshot there is nothing to compare with.
+    if (type !== 'added' && (old?.id == null || old.updated_at == null)) return signal;
+    const scope = type === 'added' ? 'added-file' : type === 'modified' ? 'metadata-only' : 'in-snapshot';
+    const detail = `${signal.detail}; ${lateNotes[scope]}, not counted as drift`;
+    settled.set(signal.detail, detail);
+    return { ...signal, detail, confidence: 'low' as const, informational: true, scope } satisfies Signal;
+  });
+  if (!settled.size) return result;
+  const reasons = result.reasons.map(reason => settled.get(reason) ?? reason);
+  if (result.verdict !== 'DRIFTED' || signals.some(signal => !signal.informational)) return { ...result, signals, reasons };
+  const { verdict, reason } = withoutDrift(result.release!, 'no files replaced since the snapshot');
+  return { ...result, verdict, confidence: undefined, signals, reasons: [reason, ...reasons] };
+}
+
 export function compareLedger(results: Result[], ledger?: Ledger, strict = false): Result[] {
-  return results.map(result => {
+  return results.map(live => {
+    let result = live;
     if (!ledger) return { ...result, unchecked: [...result.unchecked, 'no local snapshot; run releasedrift snapshot to establish a baseline'] };
     if (result.error || !result.tool.source) return result;
     const source = result.tool.source;
@@ -135,6 +170,7 @@ export function compareLedger(results: Result[], ledger?: Ledger, strict = false
     if (!before) return { ...result, snapshot: 'missing', unchecked: [...result.unchecked, 'no local snapshot for this release'] };
     const checked = [...result.checked, 'local snapshot asset names, IDs, digests and timestamps'];
     const differences = changes(before.assets, result.release.assets ?? [], before.captured_at);
+    if (!strict) result = settleLate(result, before.assets, differences);
     if (!differences.length) return { ...result, snapshot: 'covered', checked };
     // A new file or a label edit cannot change a file you already have, so
     // those are shown but only fail the check with --strict.

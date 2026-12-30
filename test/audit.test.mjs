@@ -343,3 +343,70 @@ test('a snapshot change does not downgrade a hash mismatch', () => {
   assert.equal(result.verdict, 'MISMATCH');
   assert.deepEqual(result.signals.map(signal => signal.kind), ['snapshot-change', 'homebrew-mismatch']);
 });
+
+test('a late upload already in the snapshot is a note; --strict still counts it', async () => {
+  const { detail } = await import('../dist/render.js');
+  const { applyScope } = await import('../dist/scope.js');
+  const late = copy();
+  late.assets[0] = { ...late.assets[0], id: 7, created_at: '2026-10-19T12:00:00Z', updated_at: '2026-10-19T12:00:01Z' };
+  const snapshotOf = value => ({ version: 1, releases: { 'acme/tool@v1.2.3': { captured_at: '2026-10-20T00:00:00Z', assets: structuredClone(value.assets) } } });
+  const ledger = snapshotOf(late);
+  const compare = (value, strict = false, saved = ledger) => applyScope(compareLedger([assess(tool, value, 10, { ...soon, strict })], saved, strict), strict)[0];
+  assert.equal(assess(tool, late, 10, soon).verdict, 'DRIFTED');
+
+  const accepted = compare(late);
+  assert.equal(accepted.verdict, 'UNPROTECTED');
+  assert.equal(accepted.confidence, undefined);
+  const [signal] = accepted.signals.filter(item => item.kind === 'late-update');
+  assert.equal(signal.informational, true);
+  assert.equal(signal.scope, 'in-snapshot');
+  assert.match(accepted.reasons.join(' '), /already in the snapshot, not counted as drift/);
+  assert.equal(detail(accepted), 'mutable release');
+  assert.equal(compare(late, true).verdict, 'DRIFTED');
+
+  const immutable = { ...late, immutable: true };
+  assert.equal(compare(immutable).verdict, 'OK');
+  assert.equal(compare(immutable).reasons[0], 'Release reports immutable; no files replaced since the snapshot');
+
+  // Replaced again after it was accepted: drift, with the late upload counted.
+  const again = structuredClone(late);
+  again.assets[0] = { ...again.assets[0], id: 8, digest: 'sha256:' + 'c'.repeat(64), created_at: '2026-10-21T12:00:00Z', updated_at: '2026-10-21T12:00:01Z' };
+  const replaced = compare(again);
+  assert.equal(replaced.verdict, 'DRIFTED');
+  assert.equal(replaced.confidence, 'high');
+  assert.equal(replaced.signals.find(item => item.kind === 'late-update').informational, undefined);
+
+  const relabelled = structuredClone(late);
+  relabelled.assets[0].updated_at = '2026-10-22T00:00:00Z';
+  assert.equal(compare(relabelled).verdict, 'UNPROTECTED');
+  assert.equal(compare(relabelled).signals.find(item => item.kind === 'late-update').scope, 'metadata-only');
+
+  // A snapshot without IDs and times cannot show that the file is the same one.
+  const bare = snapshotOf(late);
+  bare.releases['acme/tool@v1.2.3'].assets = late.assets.map(({ name }) => ({ name }));
+  assert.equal(compare(late, false, bare).verdict, 'DRIFTED');
+});
+
+test('a file uploaded late after the snapshot is CHANGED, not DRIFTED', async () => {
+  const { detail } = await import('../dist/render.js');
+  const before = copy();
+  const ledger = { version: 1, releases: { 'acme/tool@v1.2.3': { captured_at: '2026-10-20T00:00:00Z', assets: structuredClone(before.assets) } } };
+  const after = copy();
+  after.assets.push({ ...after.assets[0], id: 99, name: 'tool.sig', created_at: '2026-10-22T00:00:00Z', updated_at: '2026-10-22T00:00:01Z' });
+  const live = strict => [assess(tool, after, 10, { ...soon, strict })];
+  assert.equal(live(false)[0].verdict, 'DRIFTED');
+  const [result] = compareLedger(live(false), ledger);
+  assert.equal(result.verdict, 'CHANGED');
+  assert.equal(detail(result), '1 asset added since snapshot, last on 2026-10-22 · existing files unchanged');
+  assert.equal(compareLedger(live(true), ledger, true)[0].verdict, 'DRIFTED');
+});
+
+test('a hash mismatch stays when the late upload is already in the snapshot', () => {
+  const late = copy();
+  late.assets[0] = { ...late.assets[0], id: 7, browser_download_url: 'https://github.com/acme/tool/releases/download/v1.2.3/tool.zip', digest: 'sha256:' + '2'.repeat(64), created_at: '2026-10-19T12:00:00Z', updated_at: '2026-10-19T12:00:01Z' };
+  const pinned = { ...tool, evidence: { discoverer: 'homebrew', detail: 'test', assetUrl: late.assets[0].browser_download_url, sha256: '1'.repeat(64) } };
+  const ledger = { version: 1, releases: { 'acme/tool@v1.2.3': { captured_at: '2026-10-20T00:00:00Z', assets: structuredClone(late.assets) } } };
+  const [result] = compareLedger([assess(pinned, late, 10, soon)], ledger);
+  assert.equal(result.verdict, 'MISMATCH');
+  assert.equal(result.confidence, 'high');
+});

@@ -36,6 +36,15 @@ export interface Policy {
 
 export const DEFAULT_RECENT_MS = 30 * 24 * 60 * 60_000;
 
+/** The verdict for a release when nothing about it counts as drift. */
+export function withoutDrift(release: Release, immutableNote = 'no recent late asset updates found'): { verdict: 'UNPROTECTED' | 'OK' | 'UNKNOWN'; reason: string } {
+  if (release.immutable === false) return { verdict: 'UNPROTECTED', reason: 'Release is mutable; no verified release attestation was checked' };
+  if (release.immutable === true && time(release.published_at) !== undefined && release.author?.login && (release.assets ?? []).every(asset => time(asset.updated_at) !== undefined && asset.uploader?.login)) {
+    return { verdict: 'OK', reason: `Release reports immutable; ${immutableNote}` };
+  }
+  return { verdict: 'UNKNOWN', reason: 'Metadata needed for a complete check is missing' };
+}
+
 export function assess(tool: InstalledTool, release: Release, graceMinutes = 10, policy: Policy = {}): Result {
   const now = policy.now ?? Date.now();
   const recentMs = policy.recentMs ?? DEFAULT_RECENT_MS;
@@ -118,15 +127,10 @@ export function assess(tool: InstalledTool, release: Release, graceMinutes = 10,
   let verdict: Result['verdict'];
   if (mismatch) verdict = 'MISMATCH';
   else if (drifted) verdict = 'DRIFTED';
-  else if (release.immutable === false) {
-    verdict = 'UNPROTECTED';
-    reasons.unshift('Release is mutable; no verified release attestation was checked');
-  } else if (release.immutable === true && published !== undefined && author && assets.every(a => time(a.updated_at) !== undefined && a.uploader?.login)) {
-    verdict = 'OK';
-    reasons.unshift('Release reports immutable; no recent late asset updates found');
-  } else {
-    verdict = 'UNKNOWN';
-    reasons.unshift('Metadata needed for a complete check is missing');
+  else {
+    const calm = withoutDrift(release);
+    verdict = calm.verdict;
+    reasons.unshift(calm.reason);
   }
   const counted = signals.filter(signal => !signal.informational);
   const confidence: Confidence | undefined = verdict === 'DRIFTED'

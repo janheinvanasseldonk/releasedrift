@@ -47,8 +47,8 @@ export interface Signal {
   informational?: boolean;
   /** For snapshot-change signals: what the asset looked like in the snapshot and now. */
   change?: AssetChange;
-  /** Why a change does not fail the check: the install was built from source, or the asset is for another platform. */
-  scope?: 'built-from-source' | 'other-platform' | 'added-file' | 'metadata-only';
+  /** Why a change does not fail the check, e.g. the install was built from source, or the file was already like this in the snapshot. */
+  scope?: 'built-from-source' | 'other-platform' | 'added-file' | 'metadata-only' | 'in-snapshot';
 }
 export interface AssetState { id?: number | null; digest?: string | null; created_at?: string | null; updated_at?: string | null }
 export interface AssetChange {
