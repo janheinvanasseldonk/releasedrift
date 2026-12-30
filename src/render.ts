@@ -44,7 +44,7 @@ const unmapped = (result: Result) => !result.tool.source && result.verdict === '
 export function detail(result: Result): string {
   const counted = result.signals.filter(signal => !signal.informational);
   // Uploader notes are routine (CI bots), so only old late uploads are hinted at here.
-  const old = result.signals.filter(signal => signal.informational && signal.kind === 'late-update').length;
+  const old = result.signals.filter(signal => signal.informational && !signal.scope && signal.kind === 'late-update').length;
   const suffix = old ? ` · ${plural(old, 'old late upload')}` : '';
   const byKind = (kind: Signal['kind']) => counted.filter(signal => signal.kind === kind);
   if (result.verdict === 'MISMATCH') {
@@ -53,7 +53,9 @@ export function detail(result: Result): string {
     return `${scoop ? 'Scoop' : 'Homebrew'} pin differs from GitHub digest for ${assets.join(', ') || 'an asset'}`;
   }
   if (result.verdict === 'CHANGED') {
-    const demoted = result.signals.filter(signal => signal.scope);
+    // A late upload the snapshot comparison settled is already covered by its own line, or unchanged.
+    const settled = (signal: Signal) => signal.kind === 'late-update' && signal.scope !== 'built-from-source' && signal.scope !== 'other-platform';
+    const demoted = result.signals.filter(signal => signal.scope && !settled(signal));
     const source = demoted.some(signal => signal.scope === 'built-from-source');
     const platform = demoted.some(signal => signal.scope === 'other-platform');
     return `${summary(demoted).join('; ') || 'release changed'} · ${source ? 'built from source, not from these files' : platform ? 'other platforms only' : 'existing files unchanged'}`;

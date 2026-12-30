@@ -14,7 +14,7 @@ The first run finds tools installed with Homebrew, Go, Cargo, pipx and Scoop, ch
 
 | Verdict | Meaning |
 | --- | --- |
-| `DRIFTED` | An asset changed since your local snapshot, a release in your snapshot was deleted, or an asset was uploaded or updated more than 10 minutes after publication within the last 30 days. Only changes to files you could have installed count; see [What counts as yours](#what-counts-as-yours). Each signal and the overall verdict carry a confidence level. |
+| `DRIFTED` | An asset changed since your local snapshot, a release in your snapshot was deleted, or, for a release that is not in your snapshot, an asset was uploaded or updated more than 10 minutes after publication within the last 30 days. Only changes to files you could have installed count; see [What counts as yours](#what-counts-as-yours). Each signal and the overall verdict carry a confidence level. |
 | `MISMATCH` | A Homebrew or Scoop SHA-256 for the same `releases/download` asset URL differs from GitHub's current asset digest. Source archives are never used for this comparison. |
 | `CHANGED` | Release files changed, but not ones you installed: the tool was built from source, only files for another OS or CPU changed, or new files were added next to the existing ones. It is a warning and does not change the exit code; `--strict` counts it as `DRIFTED`. |
 | `UNPROTECTED` | GitHub reports that the release is mutable. No release attestation was verified by this tool. |
@@ -92,7 +92,7 @@ Every other release keeps its old baseline. Because the ledger is committed, the
 
 ### JSON output
 
-`--json` prints an array with one object per tool. These fields are stable: `tool.name`, `tool.version`, `tool.source` (`owner`, `repo`), `tag`, `verdict`, `confidence`, `reasons`, `checked`, `unchecked`, `signals` and, when there is a snapshot, `snapshot` (`covered` or `missing`). `tool.evidence.install` is `binary` or `source` (see [What counts as yours](#what-counts-as-yours)). Each signal has `kind`, `asset`, `detail` and `confidence`; `kind` is one of `snapshot-change`, `release-deleted`, `late-update`, `homebrew-mismatch`, `scoop-mismatch` or `different-uploader`. A signal that does not count towards the verdict has `informational: true`, and `scope` says why: `built-from-source`, `other-platform`, `added-file` or `metadata-only`. A `snapshot-change` signal also has `change`:
+`--json` prints an array with one object per tool. These fields are stable: `tool.name`, `tool.version`, `tool.source` (`owner`, `repo`), `tag`, `verdict`, `confidence`, `reasons`, `checked`, `unchecked`, `signals` and, when there is a snapshot, `snapshot` (`covered` or `missing`). `tool.evidence.install` is `binary` or `source` (see [What counts as yours](#what-counts-as-yours)). Each signal has `kind`, `asset`, `detail` and `confidence`; `kind` is one of `snapshot-change`, `release-deleted`, `late-update`, `homebrew-mismatch`, `scoop-mismatch` or `different-uploader`. A signal that does not count towards the verdict has `informational: true`, and `scope` says why: `built-from-source`, `other-platform`, `added-file`, `metadata-only` or `in-snapshot` (a late upload that was already there when you saved the snapshot). A `snapshot-change` signal also has `change`:
 
 ```json
 {
@@ -145,6 +145,8 @@ OVHcloud's advisory says the repository was not configured for release immutabil
 ### Late uploads and confidence
 
 Late uploads that happened more than 30 days ago are shown as notes rather than `DRIFTED`. They are common and usually benign, such as a Windows build or a signature file added days after the release, and flagging them on every run teaches people to ignore the output. The notes stay visible in `--explain` and `--json`. Change the window with `--recent 90d`, or use `--strict` to count every late upload as drift, as versions before 0.1.2 did. Without a snapshot, the default can miss an asset swapped more than 30 days before your first scan, unless a Homebrew pin catches it as `MISMATCH`; use `--strict` for a one-off audit of old releases.
+
+Once a release is in your snapshot, the comparison with the snapshot decides instead: a late upload that was already there when you saved it is a note, however recent, and only files replaced or removed since then are `DRIFTED`. So look at any `DRIFTED` result before you save a snapshot over it. `--strict` still counts every late upload.
 
 High confidence drift means a saved snapshot changed, an asset was updated more than a day after publication, or late timing and a different human uploader occurred together. Medium confidence means an asset was updated outside the grace window. An asset uploader that differs from the release author is reported as a low confidence note but does not by itself produce `DRIFTED`: release automation such as `github-actions[bot]` commonly uploads assets for a human author, and in a real scan this pattern accounted for most uploader differences. A bot uploader also does not raise the confidence of a timing signal. Confidence describes the strength of the signal, not whether the file is malicious.
 
