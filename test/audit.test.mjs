@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { assess, audit, tagCandidates } from '../dist/audit.js';
 import { GitHubClient } from '../dist/github.js';
-import { compareLedger, readLedger, writeSnapshot } from '../dist/ledger.js';
+import { changedSince, compareLedger, readLedger, writeSnapshot } from '../dist/ledger.js';
 import { parseHomebrew } from '../dist/discoverers/homebrew.js';
 import { tagTemplate } from '../dist/discoverers/shared.js';
 import { parseGoBuildInfo } from '../dist/discoverers/go.js';
@@ -409,4 +409,15 @@ test('a hash mismatch stays when the late upload is already in the snapshot', ()
   const [result] = compareLedger([assess(pinned, late, 10, soon)], ledger);
   assert.equal(result.verdict, 'MISMATCH');
   assert.equal(result.confidence, 'high');
+});
+
+test('added and removed files keep a snapshot entry, a label edit does not', () => {
+  const before = copy();
+  const ledger = { version: 1, releases: { 'acme/tool@v1.2.3': { captured_at: '2026-10-20T00:00:00Z', assets: structuredClone(before.assets) } } };
+  const changed = edit => { const live = copy(); edit(live.assets); return changedSince(compareLedger([assess(tool, live, 10, soon)], ledger)[0]); };
+  assert.equal(changed(() => {}), false);
+  assert.equal(changed(assets => { assets[0].updated_at = '2026-10-21T00:00:00Z'; }), false);
+  assert.equal(changed(assets => { assets[0].id = 18; }), true);
+  assert.equal(changed(assets => { assets.push({ ...assets[0], id: 19, name: 'tool.sig' }); }), true);
+  assert.equal(changed(assets => { assets[0].name = 'renamed.tar.gz'; }), true);
 });

@@ -10,7 +10,7 @@ import { scoop } from './discoverers/scoop.js';
 import { manualMap } from './discoverers/manual.js';
 import { authToken, defaultCachePath, GitHubClient } from './github.js';
 import { audit, DEFAULT_RECENT_MS } from './audit.js';
-import { compareLedger, defaultLedgerPath, readLedger, savable, writeSnapshot } from './ledger.js';
+import { changedSince, compareLedger, defaultLedgerPath, readLedger, savable, writeSnapshot } from './ledger.js';
 import { applyScope } from './scope.js';
 import type { InstalledTool, Result } from './types.js';
 import { type Style, detectStyle, explainView, progress, table } from './render.js';
@@ -21,7 +21,8 @@ Audit installed tools against their GitHub release metadata.
 
 Typical use: run "releasedrift snapshot" once, then "releasedrift check" on a
 schedule. Check exits 1 when a release file you installed changed, or the
-release was deleted, since the snapshot.
+release was deleted, since the snapshot. Running snapshot again adds new
+versions and keeps the old entry of any release whose files changed.
 
 Options:
   --map FILE         Manual mappings (default: ./releasedrift.yml if present)
@@ -134,7 +135,7 @@ async function discover(map?: string, mapOnly = false): Promise<{ tools: Install
   return { tools: tools.sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version)), notes };
 }
 
-interface Run { results: Result[]; live: Result[]; baseline: boolean; snapshot?: string | null; saved?: number; rateLimitedUntil?: number }
+interface Run { results: Result[]; live: Result[]; baseline: boolean; snapshot?: string | null; saved?: number; kept?: string[]; rateLimitedUntil?: number }
 
 async function runOnce(options: Options): Promise<Run> {
   const status = progress(process.stderr, detectStyle(process.stderr));
@@ -142,12 +143,12 @@ async function runOnce(options: Options): Promise<Run> {
   let overrideNotes: string[] = [];
   let rateLimitedUntil: number | undefined;
   const ledgerPath = options.ledger ?? defaultLedgerPath();
-  let ledger = options.command === 'snapshot' ? undefined : await readLedger(ledgerPath);
+  let ledger = await readLedger(ledgerPath);
   // A --ledger that points nowhere (a typo, or a file that never got
   // committed) would otherwise look like a clean run.
   if (options.ledger && options.command !== 'snapshot' && !ledger) throw new Error(`snapshot file ${shown(ledgerPath)} not found. Create it with: releasedrift snapshot --ledger ${shown(ledgerPath)}`);
   if (ledger && !Object.keys(ledger.releases).length) {
-    if (options.ledger) throw new Error(`snapshot file ${shown(ledgerPath)} has no releases in it. Save them with: releasedrift snapshot --ledger ${shown(ledgerPath)}`);
+    if (options.ledger && options.command !== 'snapshot') throw new Error(`snapshot file ${shown(ledgerPath)} has no releases in it. Save them with: releasedrift snapshot --ledger ${shown(ledgerPath)}`);
     ledger = undefined;
   }
   try {
@@ -178,15 +179,24 @@ async function runOnce(options: Options): Promise<Run> {
     // them would leave a baseline that never covers it.
     const unsaved = picked.filter(result => !savable(result) && (result.tool.evidence.discoverer === 'manual' || options.only && !picked.some(other => other.tool.name === result.tool.name && savable(other))));
     if (unsaved.length) throw new Error(`snapshot not saved:\n${unsaved.map(result => `  ${result.tool.name}: ${result.reasons[0]}`).join('\n')}`);
-    const count = await writeSnapshot(picked, ledgerPath);
-    const total = picked.filter(result => result.tool.source).length;
+    // Only --only replaces an entry whose files changed; otherwise the old one
+    // stays, so check keeps reporting the change until someone accepts it.
+    const compared = ledger ? compareLedger(live, ledger, options.strict) : live;
+    const changed = new Set(options.only ? [] : live.filter((_, index) => changedSince(compared[index])));
+    const saving = picked.filter(result => !changed.has(result));
+    const count = await writeSnapshot(saving, ledgerPath);
+    const kept = [...new Set([...changed].map(result => result.tool.name))];
+    // Accepted tools are shown as the next check will see them.
+    const accepted = options.only ? compareLedger(live, await readLedger(ledgerPath), options.strict) : [];
+    const results = applyScope(options.only ? live.map((result, index) => options.only!.includes(result.tool.name) ? accepted[index] : result) : compared, options.strict);
+    const total = saving.filter(result => result.tool.source).length;
     if (rateLimitedUntil && count < total) {
       const reset = new Date(rateLimitedUntil);
       const retry = Number.isFinite(reset.getTime()) ? `after ${reset.toISOString()}` : 'when the rate limit resets';
       process.stderr.write(`Saved ${count} of ${total} release snapshots. Run "releasedrift snapshot" again ${retry}.\n`);
-      return { results: live, live, baseline: count > 0, rateLimitedUntil };
+      return { results, live, baseline: count > 0, kept, rateLimitedUntil };
     }
-    return { results: live, live, baseline: count > 0, saved: count, rateLimitedUntil };
+    return { results, live, baseline: count > 0, saved: count, kept, rateLimitedUntil };
   }
   const taken = ledger ? Object.values(ledger.releases).map(release => release.captured_at).sort().pop() ?? null : null;
   return { results: applyScope(compareLedger(live, ledger, options.strict), options.strict), live, baseline: !!ledger, snapshot: taken, rateLimitedUntil };
@@ -250,10 +260,11 @@ async function main(): Promise<void> {
   if (!options) { process.stdout.write(help); return; }
   if (options === 'version') { process.stdout.write(`${version()}\n`); return; }
   do {
-    const { results, live, baseline, snapshot, saved: count, rateLimitedUntil } = await runOnce(options);
+    const { results, live, baseline, snapshot, saved: count, kept = [], rateLimitedUntil } = await runOnce(options);
     process.stdout.write(options.json ? JSON.stringify(results.map(({ release, ...result }) => result), null, 2) + '\n' : options.explain ? explainView(results, detectStyle(process.stdout)) : table(results, detectStyle(process.stdout), options.all, { version: version(), snapshot: options.command === 'snapshot' ? undefined : snapshot ?? null }));
-    if (count === 0 && !options.json) process.stderr.write('No releases to save. Snapshot file left unchanged.\n');
+    if (count === 0 && !kept.length && !options.json) process.stderr.write('No releases to save. Snapshot file left unchanged.\n');
     if (count && !options.json) process.stdout.write('\n' + saved(count, options.ledger ?? defaultLedgerPath(), detectStyle(process.stdout)));
+    if (kept.length) process.stderr.write(`${options.json ? '' : '\n'}Kept the old snapshot of ${kept.length === 1 ? '1 tool' : `${kept.length} tools`} whose release files changed: ${kept.join(', ')}\nReview with "releasedrift --explain TOOL", then accept with "releasedrift snapshot --only TOOL".\n`);
     if (options.command === 'check' && !baseline && !options.json && !options.explain) await firstRun(options, live);
     if (options.command === 'check' && baseline && !options.json && !options.explain) await addNew(options, results);
     const critical = results.some(result => result.verdict === 'DRIFTED' || result.verdict === 'MISMATCH');
