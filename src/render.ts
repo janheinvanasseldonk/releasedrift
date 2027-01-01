@@ -94,6 +94,26 @@ function summary(signals: Signal[]): string[] {
     return parts;
 }
 
+const MAX_REASONS = 5;
+
+/** Each distinct reason a check failed, most common first, with the tools it hit. */
+export function failures(results: Result[]): string[] {
+  const found = new Map<string, { reason: string; names: Set<string> }>();
+  for (const result of results) {
+    if (!result.error) continue;
+    // The path differs per tool, and so can the wait GitHub asks for.
+    const reason = (result.reasons[0] ?? 'Unknown error').replace(/ for \/repos\/\S+$/, '');
+    const key = /^GitHub API rate limit reached/.exec(reason)?.[0] ?? reason;
+    const entry = found.get(key) ?? { reason, names: new Set<string>() };
+    entry.names.add(result.tool.name);
+    found.set(key, entry);
+  }
+  const sorted = [...found.values()].sort((a, b) => b.names.size - a.names.size);
+  const lines = sorted.slice(0, MAX_REASONS).map(({ reason, names }) => `${names.size === 1 ? [...names][0] : plural(names.size, 'tool')}: ${reason}`);
+  if (sorted.length > MAX_REASONS) lines.push(`and ${plural(sorted.length - MAX_REASONS, 'other reason')}; --all lists every tool`);
+  return lines;
+}
+
 export interface Context { version?: string; snapshot?: string | null }
 
 export function table(results: Result[], style: Style, all = false, context: Context = {}): string {
@@ -189,6 +209,12 @@ export function table(results: Result[], style: Style, all = false, context: Con
     const text = `  ${cmd}`;
     lines.push(paint('Next', 'dim') + command(text) + (text.length + 4 + why.length + 3 < width ? paint(`   ${why}`, 'dim') : ''));
   };
+  const incomplete = () => {
+    const reasons = failures(results);
+    if (!reasons.length) return;
+    lines.push(paint(fit(`${icon('UNKNOWN')} Some releases could not be checked; the run is incomplete.`, width - 1), 'yellow', 'bold'));
+    for (const reason of reasons) for (const part of wrap(reason, width - 3)) lines.push(`  ${part}`);
+  };
   if (flagged.length) {
     const deleted = flagged.filter(result => result.signals.some(signal => signal.kind === 'release-deleted'));
     const rest = flagged.filter(result => !deleted.includes(result));
@@ -199,14 +225,16 @@ export function table(results: Result[], style: Style, all = false, context: Con
       const aside = ' Often benign; review before acting.';
       lines.push(paint(verdict, 'red', 'bold') + (verdict.length + aside.length < width ? paint(aside, 'dim') : ''));
     }
+    incomplete();
     next(`releasedrift --explain ${flagged[0].tool.name}`, 'see each changed asset');
   } else if (changed.length) {
     const verdict = `${icon('CHANGED')} ${changed.length === 1 ? '1 release' : `${changed.length} releases`} changed, but not the files you installed.`;
     lines.push(paint(fit(verdict, width - 1), 'yellow', 'bold'));
+    incomplete();
     next(`releasedrift --explain ${changed[0].tool.name}`, 'see what changed');
   } else if (results.some(result => result.error)) {
-    lines.push(paint(`${icon('UNKNOWN')} Some releases could not be checked; the run is incomplete.`, 'yellow', 'bold'));
-    if (!all) next('releasedrift --all', 'see which ones and why');
+    incomplete();
+    if (!all) next('releasedrift --all', 'see which ones');
   } else if (context.snapshot && results.some(result => result.snapshot === 'missing')) {
     // Saying "All clear" here would hide that new versions are not covered.
     const covered = results.filter(result => result.snapshot === 'covered').length;

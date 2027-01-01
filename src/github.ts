@@ -102,6 +102,7 @@ export class GitHubClient {
         this.rateLimitedUntil = error.resetAt ?? Date.now() + 60 * 60_000;
         throw error;
       }
+      if (response.status === 401 && this.token) throw new GitHubError('GitHub rejected the token (expired or wrong). Check GITHUB_TOKEN, or sign in again with gh auth login.', 401);
       throw new GitHubError(`GitHub API returned ${response.status} for ${path}`, response.status);
     }
     const release = await response.json().catch((error: any) => {
