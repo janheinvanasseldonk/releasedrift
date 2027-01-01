@@ -86,3 +86,24 @@ test('a deleted release gets its own footer line, and --all is not suggested twi
   assert.match(table([broken], { color: false, unicode: false }, false), /Next {2}releasedrift --all/);
   assert.doesNotMatch(table([broken], { color: false, unicode: false }, true), /releasedrift --all/);
 });
+
+test('each reason for an incomplete check is printed once', () => {
+  const failed = (name, reason) => result(name, 'UNKNOWN', { error: true, reasons: [reason] });
+  const limit = seconds => `GitHub API rate limit reached. Retry after ${seconds} seconds.`;
+  const rows = [
+    failed('a', limit(60)), failed('b', limit(59)),
+    failed('c', 'GitHub API returned 502 for /repos/o/c/releases/tags/v1'), failed('d', 'GitHub API returned 502 for /repos/o/d/releases/tags/v1'),
+    failed('e', 'GitHub repository old/e moved to new/e. Update the map or reinstall the tool from the new name.'), result('fine', 'OK')
+  ];
+  const style = { color: false, unicode: false, width: 200 };
+  const out = table(rows, style);
+  assert.match(out, /^\? Some releases could not be checked; the run is incomplete\.\n {2}2 tools: GitHub API rate limit reached\. Retry after 60 seconds\.\n {2}2 tools: GitHub API returned 502\n {2}e: GitHub repository old\/e moved to new\/e\..*\nNext {2}releasedrift --all/m);
+  // Drift does not hide that the rest of the run failed.
+  const drifted = result('bad', 'DRIFTED', { confidence: 'high', signals: [{ kind: 'late-update', asset: 'a', detail: 'a: uploaded 2026-12-02T00:00:00Z, more than 10m after publication', confidence: 'high' }] });
+  assert.match(table([drifted, ...rows], style), /changed after publishing\..*\n\? Some releases could not be checked.*\n {2}2 tools: GitHub API rate limit/);
+  assert.doesNotMatch(table([result('fine', 'OK'), result('odd', 'UNKNOWN', { reasons: ['Metadata needed for a complete check is missing'] })], style), /could not be checked/);
+  const many = table(Array.from({ length: 8 }, (_, index) => failed(`t${index}`, `reason ${index}`)), style);
+  assert.equal(many.match(/: reason \d/g).length, 5);
+  assert.match(many, /and 3 other reasons; --all lists every tool/);
+  for (const width of [40, 60]) for (const line of table(rows, { ...style, width }).split('\n')) assert.ok(line.length <= width, line);
+});

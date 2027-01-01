@@ -314,3 +314,16 @@ test('snapshot keeps the old entry of a changed release until --only accepts it'
   // With nothing changed, a plain snapshot works as before.
   assert.equal(run(['snapshot'], 'b').status, 0);
 });
+
+test('a rejected token is named in the normal output', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'releasedrift-token-'));
+  const map = join(home, 'map.yml');
+  await writeFile(map, 'tool: acme/tool@v1.2.3\nother: acme/tool@v2.0.0\n');
+  const env = { ...process.env, RELEASEDRIFT_HOME: join(home, 'state'), GITHUB_TOKEN: 'fixture', CI: 'true', MOCK_STATUS: '401' };
+  const check = spawnSync(process.execPath, ['--import', mock, resolve('dist/cli.js'), 'check', '--map-only', '--map', map], { env, encoding: 'utf8' });
+  assert.equal(check.status, 2, check.stderr);
+  const text = check.stdout.replace(/\s+/g, ' ');
+  assert.equal(text.match(/GitHub rejected the token/g).length, 1);
+  assert.match(text, /2 tools: GitHub rejected the token \(expired or wrong\)\. Check GITHUB_TOKEN, or sign in again with gh auth login\./);
+  assert.doesNotMatch(text, /401/);
+});

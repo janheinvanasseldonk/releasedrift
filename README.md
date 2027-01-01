@@ -167,7 +167,7 @@ A release in your snapshot that is now gone (GitHub returns 404 for its tag) is 
 
 ### Output
 
-The default output starts with a header (version, tools, releases checked and snapshot date). Each `DRIFTED` or `MISMATCH` release gets its own entry with a one-line reason. Unprotected, immutable, unchecked and unmapped tools are listed on one line each, and the output ends with a verdict and the next command to run. `--all` gives every tool its own line with its reason. Lines fit the terminal width. In a terminal it is coloured and shows progress on stderr while it scans. Colour is turned off when output is piped, when `NO_COLOR` is set, and in `--json`; `FORCE_COLOR=1` turns it on. `--explain TOOL` lists every signal, note, check and gap for one tool.
+The default output starts with a header (version, tools, releases checked and snapshot date). Each `DRIFTED` or `MISMATCH` release gets its own entry with a one-line reason. Unprotected, immutable, unchecked and unmapped tools are listed on one line each, and the output ends with a verdict and the next command to run. If some releases could not be checked, each distinct reason is printed once under the verdict, such as a rate limit, a rejected token or a moved repository. `--all` gives every tool its own line with its reason. Lines fit the terminal width. In a terminal it is coloured and shows progress on stderr while it scans. Colour is turned off when output is piped, when `NO_COLOR` is set, and in `--json`; `FORCE_COLOR=1` turns it on. `--explain TOOL` lists every signal, note, check and gap for one tool.
 
 ### What gets discovered
 
